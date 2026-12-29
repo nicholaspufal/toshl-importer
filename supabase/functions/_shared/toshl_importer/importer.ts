@@ -1,0 +1,369 @@
+import type {
+  EntryPayload,
+  EntryType,
+  Settings,
+  ToshlEntry,
+  Transaction,
+  VendorMapping,
+} from "./models.ts";
+import { withOwnerTag } from "./settings.ts";
+import { addDays, parseIsoDate } from "./support/dates.ts";
+import { amountKey } from "./support/decimal.ts";
+import { strip } from "./support/text.ts";
+import { type ToshlApi, ToshlApiError } from "./toshl_client.ts";
+import type { ToshlResolver } from "./toshl_resolver.ts";
+import type { VendorMapper } from "./vendor_mapper.ts";
+
+const CONCURRENCY = 4;
+const MAX_RATE_LIMIT_RETRIES = 4;
+
+export type Outcome = "create" | "skip" | "ignore";
+
+export interface UnmappedVendor {
+  normalized: string;
+  raw: string;
+  rows: { index: number; amount: number; date: string }[];
+}
+
+export class UnmappedVendorsError extends Error {
+  readonly vendors: UnmappedVendor[];
+
+  constructor(vendors: UnmappedVendor[]) {
+    super(`Unmapped vendors found: ${vendors.map((vendor) => vendor.normalized).join(", ")}`);
+    this.vendors = vendors;
+  }
+}
+
+export class MissingCategoriesError extends Error {
+  readonly categories: { name: string; type: EntryType }[];
+
+  constructor(categories: { name: string; type: EntryType }[]) {
+    const list = categories.map(({ name, type }) => `${name} (${type})`).join(", ");
+    super(`Missing Toshl categories: ${list}. Create them in Toshl and try again.`);
+    this.categories = categories;
+  }
+}
+
+export interface ImportProgress {
+  created: number;
+  total: number;
+}
+
+export interface ImportOptions {
+  transactions: Transaction[];
+  dryRun?: boolean;
+  // Positions already written by an earlier pass of the same import.
+  alreadyCreated?: ReadonlySet<number>;
+  // Awaited after each group of writes, before the next group starts.
+  onCreated?: (positions: number[]) => Promise<void>;
+  onProgress?: (progress: ImportProgress) => void;
+  // When this returns true the pass stops cleanly between groups of writes.
+  shouldStop?: () => boolean;
+}
+
+export interface ImportResult {
+  created: EntryPayload[];
+  skipped: Transaction[];
+  ignored: Transaction[];
+  // One entry per input transaction.
+  outcomes: Outcome[];
+  // False when `shouldStop` ended the pass before every entry was written.
+  done: boolean;
+}
+
+interface Entry {
+  position: number;
+  transaction: Transaction;
+  mapping: VendorMapping;
+}
+
+type ImporterApi = Pick<ToshlApi, "entries" | "createEntry">;
+
+export class Importer {
+  readonly #client: ImporterApi;
+  readonly #mapper: VendorMapper;
+  readonly #resolver: ToshlResolver;
+  readonly #settings: Settings;
+  readonly #sleep: (ms: number) => Promise<void>;
+
+  constructor(
+    { client, mapper, resolver, settings, sleep }: {
+      client: ImporterApi;
+      mapper: VendorMapper;
+      resolver: ToshlResolver;
+      settings: Settings;
+      sleep?: (ms: number) => Promise<void>;
+    },
+  ) {
+    this.#client = client;
+    this.#mapper = mapper;
+    this.#resolver = resolver;
+    this.#settings = settings;
+    this.#sleep = sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  }
+
+  // Nothing is written unless every vendor is mapped and every category exists.
+  async import(options: ImportOptions): Promise<ImportResult> {
+    const { transactions, dryRun = false, alreadyCreated = new Set<number>() } = options;
+    if (transactions.length === 0) throw new Error("No transactions to import");
+
+    const entries = await this.#preflight(transactions);
+    const existing = await this.#client.entries(dateRange(transactions));
+    const counts = this.#existingCounts(existing);
+
+    const result: ImportResult = {
+      created: [],
+      skipped: [],
+      ignored: [],
+      outcomes: transactions.map(() => "create"),
+      done: true,
+    };
+    const pending: { entry: Entry; probe: EntryPayload }[] = [];
+
+    // Rows written by an earlier pass claim their Toshl entries first, so an
+    // identical row that is still waiting is not mistaken for a duplicate.
+    const ordered = [
+      ...entries.filter((entry) => alreadyCreated.has(entry.position)),
+      ...entries.filter((entry) => !alreadyCreated.has(entry.position)),
+    ];
+
+    for (const entry of ordered) {
+      if (entry.mapping.ignore) {
+        result.outcomes[entry.position] = "ignore";
+        continue;
+      }
+
+      const probe = await this.#payload(entry, false);
+      const duplicate = entryKeys(probe, entry).find((key) => (counts.get(key) ?? 0) > 0);
+
+      if (duplicate) counts.set(duplicate, counts.get(duplicate)! - 1);
+
+      if (duplicate || alreadyCreated.has(entry.position)) {
+        result.outcomes[entry.position] = "skip";
+      } else {
+        pending.push({ entry, probe });
+      }
+    }
+
+    transactions.forEach((transaction, position) => {
+      if (result.outcomes[position] === "ignore") result.ignored.push(transaction);
+      if (result.outcomes[position] === "skip") result.skipped.push(transaction);
+    });
+
+    if (dryRun) {
+      result.created = pending.map(({ probe }) => probe);
+      return result;
+    }
+
+    // Tags first and one at a time, so parallel writes never race to create the
+    // same tag.
+    const writes: { position: number; payload: EntryPayload }[] = [];
+    for (const { entry } of pending) {
+      writes.push({ position: entry.position, payload: await this.#payload(entry, true) });
+    }
+
+    await this.#write(writes, result, options);
+    return result;
+  }
+
+  async #write(
+    writes: { position: number; payload: EntryPayload }[],
+    result: ImportResult,
+    { onCreated, onProgress, shouldStop = () => false }: ImportOptions,
+  ): Promise<void> {
+    let concurrency = CONCURRENCY;
+    let rateLimited = 0;
+    let queue = writes;
+
+    onProgress?.({ created: 0, total: writes.length });
+
+    while (queue.length > 0) {
+      if (shouldStop()) {
+        result.done = false;
+        return;
+      }
+
+      const group = queue.slice(0, concurrency);
+      const settled = await Promise.allSettled(
+        group.map(({ payload }) => this.#client.createEntry({ ...payload, desc: "" })),
+      );
+      const written = group.filter((_, index) => settled[index].status === "fulfilled");
+      const errors = settled.flatMap((item) => (item.status === "rejected" ? [item.reason] : []));
+
+      result.created.push(...written.map(({ payload }) => payload));
+      // Record what was written before reporting any failure.
+      if (written.length > 0) await onCreated?.(written.map(({ position }) => position));
+      onProgress?.({ created: result.created.length, total: writes.length });
+
+      const failure = errors.find((error) => !isRateLimit(error));
+      // Never retried here: a timed-out write may still have reached Toshl. The
+      // next pass reads Toshl again and decides from what it finds.
+      if (failure) throw failure;
+
+      queue = [
+        ...group.filter((_, index) => settled[index].status === "rejected"),
+        ...queue.slice(concurrency),
+      ];
+
+      if (errors.length > 0) {
+        rateLimited += 1;
+        if (rateLimited > MAX_RATE_LIMIT_RETRIES) throw errors[0];
+        concurrency = 1;
+        const suggested = (errors[0] as ToshlApiError).retryAfter;
+        await this.#sleep(Math.min(suggested ?? 2 ** rateLimited, 20) * 1000);
+      } else {
+        rateLimited = 0;
+      }
+    }
+  }
+
+  async #preflight(transactions: Transaction[]): Promise<Entry[]> {
+    const entries = transactions.map((transaction, position) => ({
+      position,
+      transaction,
+      mapping: this.#mapper.call(transaction.vendor),
+    }));
+
+    const invalid = entries.find(({ transaction }) =>
+      !Number.isFinite(transaction.amount) || transaction.amount === 0 || !parseIsoDate(transaction.date)
+    );
+    if (invalid) throw new Error(`Invalid amount or date in row ${invalid.position + 1}`);
+
+    const unmapped = entries.filter(({ mapping }) => !mapping.ignore && !mapping.mapped);
+    if (unmapped.length > 0) throw new UnmappedVendorsError(groupUnmapped(unmapped));
+
+    await this.#validateCategories(entries);
+    return entries;
+  }
+
+  async #validateCategories(entries: Entry[]): Promise<void> {
+    const required = new Map<string, { name: string; type: EntryType }>();
+
+    for (const { transaction, mapping } of entries) {
+      if (mapping.ignore) continue;
+      const { category: name, type } = translate(transaction, mapping, this.#settings);
+      // An income-only rule can match an expense, and the other way round.
+      const label = name || `none set on the "${mapping.vendor}" mapping`;
+      required.set(`${type}|${label}`, { name: label, type });
+    }
+
+    const missing: { name: string; type: EntryType }[] = [];
+    for (const category of required.values()) {
+      if (!(await this.#resolver.categoryExists(category.name, category.type))) missing.push(category);
+    }
+
+    if (missing.length > 0) throw new MissingCategoriesError(missing);
+  }
+
+  async #payload({ transaction, mapping }: Entry, create: boolean): Promise<EntryPayload> {
+    const { type, category, tags } = translate(transaction, mapping, this.#settings);
+
+    return {
+      amount: -transaction.amount,
+      date: transaction.date,
+      category: await this.#resolver.categoryId(category, type),
+      tags: await this.#resolver.tagIds(tags, type, { create }),
+      currency: this.#currency(transaction),
+      account: this.#settings.toshl_account_id,
+    };
+  }
+
+  // Foreign entries carry only the code: Toshl then applies the rate of the
+  // entry date and stores it.
+  #currency(transaction: Transaction): { code: string; rate?: number } {
+    const code = entryCurrency(transaction, this.#settings);
+    return code === this.#settings.base_currency ? { code, rate: 1 } : { code };
+  }
+
+  #existingCounts(entries: ToshlEntry[]): Map<string, number> {
+    const counts = new Map<string, number>();
+    const add = (key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
+
+    for (const entry of entries) {
+      const account = String(entry.account ?? "");
+      if (account && account !== this.#settings.toshl_account_id) continue;
+
+      if (entry.tags?.length) {
+        entry.tags.forEach((tag) => add(tagKey(tag, entry.amount, entry.date)));
+        continue;
+      }
+
+      // Entries made before tags were used are recognised by description.
+      const vendor = [entry.desc, entry.description, entry.merchant?.name].find((value) => strip(value));
+      if (vendor) add(vendorKey(vendor, entry.amount, entry.date));
+    }
+
+    return counts;
+  }
+}
+
+export interface Translation {
+  type: EntryType;
+  category: string;
+  tags: string[];
+}
+
+// How a transaction will look in Toshl. The preview and the import both use
+// this, so what is approved is what is written.
+export function translate(
+  transaction: Transaction,
+  mapping: VendorMapping,
+  settings: Settings,
+): Translation {
+  if (transaction.amount > 0) {
+    return { type: "expense", category: mapping.category, tags: mapping.tags };
+  }
+
+  // A refund from an expense vendor keeps only the vendor tag.
+  const refund = !mapping.income_category;
+  const tags = refund ? [mapping.tags[0] ?? mapping.vendor] : mapping.tags;
+
+  return {
+    type: "income",
+    category: refund ? settings.refund_category : mapping.income_category,
+    tags: withOwnerTag(settings, tags, transaction.owner),
+  };
+}
+
+export function entryCurrency(transaction: Transaction, settings: Settings): string {
+  return strip(transaction.currency).toUpperCase() || settings.base_currency;
+}
+
+// Banks and Toshl can disagree by a day or two on the posting date.
+export function dateRange(transactions: Transaction[]): { from: string; to: string } {
+  const dates = transactions.map((transaction) => parseIsoDate(transaction.date)!).sort();
+  return { from: addDays(dates[0], -2), to: addDays(dates.at(-1)!, 2) };
+}
+
+function groupUnmapped(entries: Entry[]): UnmappedVendor[] {
+  const groups = new Map<string, UnmappedVendor>();
+
+  for (const { transaction, mapping, position } of entries) {
+    const group = groups.get(mapping.vendor) ??
+      { normalized: mapping.vendor, raw: transaction.vendor, rows: [] };
+    group.rows.push({ index: position + 1, amount: transaction.amount, date: transaction.date });
+    groups.set(mapping.vendor, group);
+  }
+
+  return [...groups.values()];
+}
+
+// Only the vendor tag counts. A shared reporting tag such as "market" must not
+// make two different shops look like the same purchase.
+function entryKeys(payload: EntryPayload, { mapping }: Entry): string[] {
+  const keys = [vendorKey(mapping.vendor, payload.amount, payload.date)];
+  if (payload.tags[0]) keys.unshift(tagKey(payload.tags[0], payload.amount, payload.date));
+  return keys;
+}
+
+function tagKey(tag: string, amount: number, date: string): string {
+  return ["tag", tag, amountKey(amount), date].join("|");
+}
+
+function vendorKey(vendor: string, amount: number, date: string): string {
+  return ["vendor", strip(vendor.toLowerCase()), amountKey(amount), date].join("|");
+}
+
+function isRateLimit(error: unknown): boolean {
+  return error instanceof ToshlApiError && error.status === 429;
+}
