@@ -1,0 +1,24 @@
+# Secrets and per-environment config
+.env
+.env.*
+!.env.example
+config/*.private.json
+backups/
+
+# Personal parity fixtures and archived planning material
+test/fixtures/private/
+_archive/
+_samples/
+
+# Generated
+node_modules/
+dist/
+tmp/
+supabase/.temp/
+supabase/.branches/
+.wrangler/
+test-results/
+playwright-report/
+.playwright-mcp/
+.DS_Store
+*.log

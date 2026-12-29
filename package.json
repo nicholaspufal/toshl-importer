@@ -1,0 +1,37 @@
+{
+  "name": "toshl-importer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.ts",
+    "dev:real": "node scripts/dev.ts --real",
+    "build": "node scripts/build.ts",
+    "typecheck": "tsc -p tsconfig.json && deno check --config supabase/functions/api/deno.json supabase/functions/api/index.ts",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "test:e2e": "playwright test --config test/e2e/playwright.config.ts",
+    "check": "yarn -s typecheck && yarn -s test && yarn -s test:e2e",
+    "config:import": "node scripts/config_import.ts",
+    "config:export": "node scripts/config_export.ts",
+    "db:dump": "node scripts/db_dump.ts",
+    "db:restore:local": "node scripts/db_restore_local.ts",
+    "toshl:setup": "node scripts/setup_toshl.ts",
+    "deploy": "bash bin/deploy"
+  },
+  "dependencies": {
+    "postgres": "^4.4.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "deno": "^2.9.10",
+    "esbuild": "^0.28.2",
+    "supabase": "^3.8.0",
+    "typescript": "^7.1.2",
+    "wrangler": "^4.177.0"
+  }
+}
