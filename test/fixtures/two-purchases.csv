@@ -1,0 +1,3 @@
+transaction_date,transaction_type,status,merchant,amount,currency,notes,category
+2026-11-13,Purchase,Completed,Wl *Mock Games,-12.30,CAD,,Subscriptions
+2026-11-09,Purchase,Completed,Sq *Fiction Taxi,-56.70,CAD,,Taxis

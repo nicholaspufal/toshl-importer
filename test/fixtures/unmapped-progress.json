@@ -1,0 +1,12 @@
+[
+  {
+    "vendor": "SAMPLE PROGRESS CAFE",
+    "amount": 12.5,
+    "date": "2026-10-10"
+  },
+  {
+    "vendor": "SAMPLE PROGRESS BOOKS",
+    "amount": 24.0,
+    "date": "2026-10-11"
+  }
+]

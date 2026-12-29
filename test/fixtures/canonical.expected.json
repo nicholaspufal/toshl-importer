@@ -1,0 +1,136 @@
+{
+  "created": [
+    {
+      "amount": -25.0,
+      "date": "2026-10-21",
+      "category": "Food & Drinks",
+      "tags": [
+        "Example Eats",
+        "restaurant"
+      ],
+      "currency": {
+        "code": "CAD",
+        "rate": 1.0
+      },
+      "account": "1000001"
+    },
+    {
+      "amount": -4.75,
+      "date": "2026-10-20",
+      "category": "Food & Drinks",
+      "tags": [
+        "Sample Coffee",
+        "coffee"
+      ],
+      "currency": {
+        "code": "CAD",
+        "rate": 1.0
+      },
+      "account": "1000001"
+    },
+    {
+      "amount": -40.0,
+      "date": "2026-10-18",
+      "category": "Home & Utilities",
+      "tags": [
+        "TEST GROCER",
+        "market"
+      ],
+      "currency": {
+        "code": "CAD",
+        "rate": 1.0
+      },
+      "account": "1000001"
+    },
+    {
+      "amount": -100.0,
+      "date": "2026-10-14",
+      "category": "Leisure",
+      "tags": [
+        "Placeholder Air",
+        "flight"
+      ],
+      "currency": {
+        "code": "CAD",
+        "rate": 1.0
+      },
+      "account": "1000001"
+    },
+    {
+      "amount": -100.0,
+      "date": "2026-10-14",
+      "category": "Leisure",
+      "tags": [
+        "Placeholder Air",
+        "flight"
+      ],
+      "currency": {
+        "code": "CAD",
+        "rate": 1.0
+      },
+      "account": "1000001"
+    },
+    {
+      "amount": 12.0,
+      "date": "2026-10-13",
+      "category": "Refund",
+      "tags": [
+        "Pharmacy"
+      ],
+      "currency": {
+        "code": "CAD",
+        "rate": 1.0
+      },
+      "account": "1000001"
+    },
+    {
+      "amount": 1000.0,
+      "date": "2026-10-12",
+      "category": "Salary",
+      "tags": [
+        "example employer",
+        "Alex"
+      ],
+      "currency": {
+        "code": "CAD",
+        "rate": 1.0
+      },
+      "account": "1000001"
+    },
+    {
+      "amount": 15.5,
+      "date": "2026-10-11",
+      "category": "Refund",
+      "tags": [
+        "insurance co",
+        "sam"
+      ],
+      "currency": {
+        "code": "CAD",
+        "rate": 1.0
+      },
+      "account": "1000001"
+    },
+    {
+      "amount": -28.85,
+      "date": "2026-10-10",
+      "category": "Home & Utilities",
+      "tags": [
+        "mercado exemplo",
+        "market"
+      ],
+      "currency": {
+        "code": "BRL"
+      },
+      "account": "1000001"
+    }
+  ],
+  "skipped": [],
+  "ignored": [
+    {
+      "vendor": "PAYMENT RECEIVED - THANK YOU",
+      "amount": -100.0,
+      "date": "2026-10-09"
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+ID,Status,Direction,"Created on","Finished on","Source fee amount","Source fee currency","Target fee amount","Target fee currency","Source name","Source amount (after fees)","Source currency","Target name","Target amount (after fees)","Target currency","Exchange rate",Reference,Batch,"Created by",Category,Note
+"CARD_TRANSACTION-1",COMPLETED,OUT,"2026-12-02 17:26:11","2026-12-02 17:26:11",0.00,BRL,,,"Alex Example",28.85,BRL,"Mercado   Exemplo",28.85,BRL,1.0,,,"Alex Example",Groceries,
+"CARD_TRANSACTION-2",PENDING,OUT,"2026-12-01 17:02:33",,0.10,BRL,,,"Alex Example",17.20,BRL,"Fiction Taxi",17.20,BRL,1.0,,,"Alex Example",Transport,
+"BALANCE-3",COMPLETED,NEUTRAL,"2026-12-01 09:00:00","2026-12-01 09:00:00",0.50,USD,,,"Alex Example",100.00,USD,"Alex Example",500.00,BRL,5.0,,,"Alex Example",,
+"TRANSFER-4",COMPLETED,IN,"2026-12-01 08:00:00","2026-12-01 08:00:00",0.00,USD,,,"Alex Example",100.00,USD,"Alex Example",100.00,USD,1.0,,,"Alex Example",,

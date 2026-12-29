@@ -1,0 +1,7 @@
+transaction_date,transaction_type,status,merchant,amount,currency,notes,category
+2026-10-13,Purchase,Completed,Wl *Mock Games,-88.10,CAD,,Subscriptions
+2026-10-12,Purchase,Completed,Wl *Mock Games,-16.00,CAD,,Subscriptions
+2026-10-12,Purchase,Completed,Wl *Mock Games,-16.00,CAD,,Subscriptions
+2026-10-11,Purchase,Completed,Sq *Sample Coffee,-5.25,CAD,,"Food, drinks and dining"
+2026-10-10,Refund,Completed,Demo Pharmacy,10.00,CAD,,Health
+2026-10-09,Payment,Completed,,250.00,CAD,,

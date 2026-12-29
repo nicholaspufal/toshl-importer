@@ -1,0 +1,8 @@
+"effective_date","effective_time","settlement_date","account_id","account_type","activity_type","activity_sub_type","description","direction","symbol","name","currency","quantity","unit_price","commission","net_cash_amount"
+"2026-10-14","09:00:00","","WKTEST0001CAD","Chequing","MoneyMovement","AFT_IN","Direct deposit received","","","","CAD","","","","5000.10"
+"2026-10-14","21:00:00","","WKTEST0002CAD","Chequing","MoneyMovement","AFT_IN","Direct deposit received","","","","CAD","","","","3000.00"
+"2026-10-13","21:00:00","","WKTEST0002CAD","Chequing","MoneyMovement","AFT_IN","Direct deposit received","","","","CAD","","","","2999.99"
+"2026-10-12","21:00:00","","WKTEST0001CAD","Chequing","MoneyMovement","E_TRFOUT","Interac transfer","","","","CAD","","","","-20.00"
+"2026-10-12","21:00:00","","WKTEST0001CAD","Chequing","MoneyMovement","AFT_IN","Direct deposit received","","","","USD","","","","4000.00"
+"2026-10-11","21:00:00","","WKTEST0001CAD","Chequing","MoneyMovement","AFT_IN","Direct deposit received","","","","CAD","","","","0.00"
+"2026-10-10","21:00:00","","WKTEST0001CAD","Savings","MoneyMovement","AFT_IN","Direct deposit received","","","","CAD","","","","4000.00"

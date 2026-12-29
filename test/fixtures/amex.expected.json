@@ -1,0 +1,45 @@
+{
+  "adapter": "AmexCardCsv",
+  "transactions": [
+    {
+      "vendor": "EXAMPLE EATS SPRINGFIELD",
+      "amount": 32.5,
+      "date": "2026-10-22"
+    },
+    {
+      "vendor": "TEST GROCER #28 SPRINGFIELD SPRINGFIELD",
+      "amount": 1045.1,
+      "date": "2026-10-22"
+    },
+    {
+      "vendor": "PET SHOP 001 SPRINGFIELD",
+      "amount": 20.0,
+      "date": "2026-10-21"
+    },
+    {
+      "vendor": "PLACEHOLDER AIRLINES 0144115727694",
+      "amount": 100.0,
+      "date": "2026-10-20"
+    },
+    {
+      "vendor": "PLACEHOLDER AIRLINES 0144115727694",
+      "amount": 100.0,
+      "date": "2026-10-20"
+    },
+    {
+      "vendor": "EXAMPLE EATS SPRINGFIELD",
+      "amount": -12.25,
+      "date": "2026-10-19"
+    }
+  ],
+  "skipped": [
+    {
+      "row": 8,
+      "reason": "payment",
+      "vendor": "PAYMENT RECEIVED - THANK YOU",
+      "amount": "-500.00",
+      "date": "2026-10-18",
+      "card_member": "ALEX EXAMPLE"
+    }
+  ]
+}

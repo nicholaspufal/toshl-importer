@@ -1,0 +1,40 @@
+{
+  "adapter": "WealthsimpleCreditCardCsv",
+  "transactions": [
+    {
+      "vendor": "Mock Games",
+      "amount": 88.1,
+      "date": "2026-10-13"
+    },
+    {
+      "vendor": "Mock Games",
+      "amount": 16.0,
+      "date": "2026-10-12"
+    },
+    {
+      "vendor": "Mock Games",
+      "amount": 16.0,
+      "date": "2026-10-12"
+    },
+    {
+      "vendor": "Sample Coffee",
+      "amount": 5.25,
+      "date": "2026-10-11"
+    },
+    {
+      "vendor": "Demo Pharmacy",
+      "amount": -10.0,
+      "date": "2026-10-10"
+    }
+  ],
+  "skipped": [
+    {
+      "row": 7,
+      "reason": "payment",
+      "vendor": "",
+      "amount": "250.00",
+      "date": "2026-10-09",
+      "category": ""
+    }
+  ]
+}

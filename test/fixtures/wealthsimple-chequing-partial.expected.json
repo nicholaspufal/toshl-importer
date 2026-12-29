@@ -1,0 +1,66 @@
+{
+  "adapter": "WealthsimpleChequingPartialCsv",
+  "transactions": [
+    {
+      "vendor": "Salary - Alex",
+      "amount": -5000.1,
+      "date": "2026-10-14",
+      "account": "WKTEST0001CAD",
+      "owner": "Alex"
+    },
+    {
+      "vendor": "Salary - Sam",
+      "amount": -3000.0,
+      "date": "2026-10-14",
+      "account": "WKTEST0002CAD",
+      "owner": "Sam"
+    }
+  ],
+  "skipped": [
+    {
+      "row": 4,
+      "reason": "partial statement: direct deposit below salary threshold",
+      "vendor": "Direct deposit received",
+      "amount": "2999.99",
+      "date": "2026-10-13",
+      "account": "WKTEST0002CAD",
+      "owner": "Sam"
+    },
+    {
+      "row": 5,
+      "reason": "partial statement: non-salary",
+      "vendor": "Interac transfer",
+      "amount": "-20.00",
+      "date": "2026-10-12",
+      "account": "WKTEST0001CAD",
+      "owner": "Alex"
+    },
+    {
+      "row": 6,
+      "reason": "unsupported currency \"USD\"",
+      "vendor": "Direct deposit received",
+      "amount": "4000.00",
+      "date": "2026-10-12",
+      "account": "WKTEST0001CAD",
+      "owner": "Alex"
+    },
+    {
+      "row": 7,
+      "reason": "zero amount",
+      "vendor": "Direct deposit received",
+      "amount": "0.00",
+      "date": "2026-10-11",
+      "account": "WKTEST0001CAD",
+      "owner": "Alex"
+    },
+    {
+      "row": 8,
+      "reason": "partial statement: non-chequing row",
+      "vendor": "Direct deposit received",
+      "amount": "4000.00",
+      "date": "2026-10-10",
+      "account": "WKTEST0001CAD",
+      "owner": "Alex"
+    }
+  ]
+}

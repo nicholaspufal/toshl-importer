@@ -1,0 +1,12 @@
+[
+  { "vendor": "EXAMPLE EATS SPRINGFIELD", "amount": 25.0, "date": "2026-10-21" },
+  { "vendor": "SAMPLE COFFEE #12", "amount": 4.75, "date": "2026-10-20" },
+  { "vendor": "TEST GROCER #28 SPRINGFIELD", "amount": 40.0, "date": "2026-10-18" },
+  { "vendor": "PLACEHOLDER AIR 0144115727694", "amount": 100.0, "date": "2026-10-14" },
+  { "vendor": "PLACEHOLDER AIR 0144115727694", "amount": 100.0, "date": "2026-10-14" },
+  { "vendor": "DEMO PHARMACY #081", "amount": -12.0, "date": "2026-10-13" },
+  { "vendor": "Example Employer", "amount": -1000.0, "date": "2026-10-12", "owner": "alex" },
+  { "vendor": "INSURANCE CO", "amount": -15.5, "date": "2026-10-11", "owner": "Sam" },
+  { "vendor": "Mercado Exemplo", "amount": 28.85, "date": "2026-10-10", "currency": "BRL" },
+  { "vendor": "PAYMENT RECEIVED - THANK YOU", "amount": -100.0, "date": "2026-10-09" }
+]

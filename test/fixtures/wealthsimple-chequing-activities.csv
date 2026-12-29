@@ -1,0 +1,13 @@
+transaction_date,transaction_time,account_number,account_type,transaction_type,transaction_sub_type,status,payee,payee_email,amount,currency,notes
+2026-10-01,08:00:00,10000001,Chequing,Credit Card Payment,,Completed,,,-100.00,CAD,
+2026-10-02,09:00:00,10000001,Chequing,Deposit,Aft,Completed,Example Employer,,5000.00,CAD,
+2026-10-03,00:00:00,10000001,Chequing,Interest,,Completed,,,12.30,CAD,
+2026-10-04,10:00:00,10000001,Chequing,Withdrawal,Aft,Completed,Insurance Co,,-250.00,CAD,
+2026-10-05,11:00:00,10000002,Chequing,Deposit,Aft,Completed,Example Employer,,4200.00,CAD,
+2026-10-07,12:00:00,10000002,Chequing,Transfer,,Completed,,,-50.00,CAD,
+2026-10-07,13:00:00,10000002,Chequing,Internal Transfer,Source,Completed,,,-1500.00,CAD,
+2026-10-08,13:00:00,10000001,Chequing,Withdrawal,Aft,Pending,Example Vendor,,-10.00,CAD,
+2026-10-08,14:00:00,10000001,Chequing,Withdrawal,Aft,Completed,AMEX BILL PYMT,,-500.00,CAD,
+2026-10-09,14:00:00,10000001,Chequing,Withdrawal,Aft,Completed,USD Vendor,,-10.00,USD,
+2026-10-10,15:00:00,10000001,Chequing,Withdrawal,Aft,Completed,Zero Vendor,,0.00,CAD,
+2026-10-12,17:00:00,10000001,Savings,Deposit,,Completed,Savings Payee,,1.00,CAD,

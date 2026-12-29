@@ -1,0 +1,189 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { FakeToshlClient } from "../../supabase/functions/_shared/dev/fake_toshl_client.ts";
+import { MissingCategoriesError, UnmappedVendorsError } from "../../supabase/functions/_shared/toshl_importer/importer.ts";
+import type { EntryType, ToshlEntry, Transaction } from "../../supabase/functions/_shared/toshl_importer/models.ts";
+import { ToshlApiError } from "../../supabase/functions/_shared/toshl_importer/toshl_client.ts";
+import { buildImporter, categories, readJson, SETTINGS } from "../support/helpers.ts";
+
+const INPUT: Transaction[] = readJson("canonical.json");
+const DUPLICATES: Transaction[] = readJson("duplicates.json");
+const tag = (name: string, type: EntryType = "expense") => ({ id: name, name, type, deleted: false });
+const entry = (overrides: Partial<ToshlEntry>): ToshlEntry => ({
+  amount: -25,
+  date: "2026-10-21",
+  desc: "",
+  tags: [],
+  account: SETTINGS.toshl_account_id,
+  ...overrides,
+});
+const clientWith = (entries: ToshlEntry[], tags: string[] = []) =>
+  new FakeToshlClient({ categories: categories(), entries, tags: tags.map((name) => tag(name)) });
+
+test("matches the output of the original implementation", async () => {
+  const { created, skipped, ignored } = await buildImporter().run({ transactions: INPUT });
+  assert.deepEqual({ created, skipped, ignored }, readJson("canonical.expected.json"));
+});
+
+test("a second run creates nothing", async () => {
+  const { client, run } = buildImporter();
+  const first = await run({ transactions: INPUT });
+  const second = await buildImporter(client).run({ transactions: INPUT });
+
+  assert.ok(first.created.length > 0);
+  assert.deepEqual(second.created, []);
+  assert.equal(second.skipped.length, first.created.length);
+});
+
+test("a dry run writes nothing and shows placeholder tags", async () => {
+  const { client, run } = buildImporter();
+  const { created } = await run({ transactions: INPUT, dryRun: true });
+
+  assert.ok(created.flatMap((payload) => payload.tags).every((id) => id.startsWith("new:")));
+  assert.deepEqual([client.created, client.createdTags], [[], []]);
+});
+
+test("entries are sent without a description", async () => {
+  const { client, run } = buildImporter();
+  await run({ transactions: INPUT });
+  assert.ok(client.created.every((payload) => payload.desc === ""));
+});
+
+test("foreign entries keep the native amount and only the currency code", async () => {
+  const { created } = await buildImporter().run({ transactions: INPUT });
+  const foreign = created.find((payload) => payload.currency.code === "BRL");
+
+  assert.equal(foreign?.amount, -28.85);
+  assert.deepEqual(foreign?.currency, { code: "BRL" });
+});
+
+test("an existing entry with the vendor tag is skipped", async () => {
+  const client = clientWith([entry({ tags: ["Example Eats"] })], ["Example Eats"]);
+  const { skipped } = await buildImporter(client).run({ transactions: INPUT });
+  assert.deepEqual(skipped.map(({ vendor }) => vendor), ["EXAMPLE EATS SPRINGFIELD"]);
+});
+
+test("an existing untagged entry is recognised by description", async () => {
+  const { skipped } = await buildImporter(clientWith([entry({ desc: "Example Eats" })])).run({ transactions: INPUT });
+  assert.equal(skipped.length, 1);
+});
+
+test("a shared reporting tag does not make another vendor a duplicate", async () => {
+  const client = clientWith([entry({ amount: -40, date: "2026-10-18", tags: ["market"] })], ["market"]);
+  assert.deepEqual((await buildImporter(client).run({ transactions: INPUT })).skipped, []);
+});
+
+test("an entry in another account is not a duplicate", async () => {
+  const client = clientWith([entry({ tags: ["Example Eats"], account: "999" })], ["Example Eats"]);
+  assert.deepEqual((await buildImporter(client).run({ transactions: INPUT })).skipped, []);
+});
+
+test("identical rows are skipped only as often as they already exist", async () => {
+  for (const existing of [0, 1, 2]) {
+    const entries = Array.from({ length: existing }, () =>
+      entry({ amount: -39.55, date: "2026-10-29", tags: ["Phone Co", "mobile"] }));
+    const client = clientWith(entries, ["Phone Co", "mobile"]);
+    const { created, skipped } = await buildImporter(client).run({ transactions: DUPLICATES });
+
+    assert.deepEqual([created.length, skipped.length], [2 - existing, existing]);
+  }
+});
+
+test("a retried refund is recognised under its fallback tag", async () => {
+  class ConflictClient extends FakeToshlClient {
+    override createTag(name: string, type: EntryType) {
+      if (type === "income" && !name.startsWith("Refund - ")) throw new ToshlApiError("conflict", 409);
+      return super.createTag(name, type);
+    }
+  }
+  const refund = [{ vendor: "PET SHOP", amount: -10, date: "2026-10-01" }];
+  const client = new ConflictClient({ categories: categories(), tags: [tag("Pet Shop")] });
+
+  assert.equal((await buildImporter(client).run({ transactions: refund })).created.length, 1);
+  assert.equal((await buildImporter(client).run({ transactions: refund })).skipped.length, 1);
+});
+
+test("an unmapped vendor stops the import before any write", async () => {
+  const { client, run } = buildImporter();
+
+  await assert.rejects(run({ transactions: [...INPUT, ...readJson("unmapped.json")] }), (error) => {
+    assert.ok(error instanceof UnmappedVendorsError);
+    assert.deepEqual(error.vendors.map((vendor) => vendor.normalized), ["MYSTERY SHOP SPRINGFIELD"]);
+    return true;
+  });
+  assert.deepEqual([client.created, client.createdTags], [[], []]);
+});
+
+test("a missing category stops the import before any write", async () => {
+  const client = new FakeToshlClient({ categories: categories().filter(({ name }) => name !== "Pet") });
+
+  await assert.rejects(buildImporter(client).run({ transactions: readJson("mapped-only.json") }), (error) => {
+    assert.ok(error instanceof MissingCategoriesError);
+    assert.deepEqual(error.categories, [{ name: "Pet", type: "expense" }]);
+    return true;
+  });
+  assert.deepEqual(client.created, []);
+});
+
+test("ignored rows need no mapping and are not written", async () => {
+  const { client, run } = buildImporter();
+  const result = await run({ transactions: readJson("ignored-only.json") });
+
+  assert.equal(result.ignored.length, 1);
+  assert.deepEqual(client.created, []);
+});
+
+test("a stopped pass resumes without repeating or losing rows", async () => {
+  const { client, run } = buildImporter();
+  const created = new Set<number>();
+  const onCreated = (positions: number[]) => {
+    positions.forEach((position) => created.add(position));
+    return Promise.resolve();
+  };
+
+  const first = await run({ transactions: INPUT, onCreated, shouldStop: () => created.size > 0 });
+  assert.equal(first.done, false);
+  assert.equal(client.created.length, 4);
+
+  const second = await buildImporter(client).run({ transactions: INPUT, alreadyCreated: created, onCreated });
+  assert.equal(second.done, true);
+  assert.equal(client.created.length, 9);
+});
+
+test("rows created earlier are not repeated even if Toshl does not list them yet", async () => {
+  const { client, run } = buildImporter();
+  const result = await run({ transactions: DUPLICATES, alreadyCreated: new Set([0]) });
+
+  assert.deepEqual(result.outcomes, ["skip", "create"]);
+  assert.equal(client.created.length, 1);
+});
+
+test("a created row claims its own entry, so an identical row is still written", async () => {
+  const client = clientWith([entry({ amount: -39.55, date: "2026-10-29", tags: ["Phone Co"] })], ["Phone Co", "mobile"]);
+  const result = await buildImporter(client).run({ transactions: DUPLICATES, alreadyCreated: new Set([1]) });
+
+  assert.deepEqual(result.outcomes, ["create", "skip"]);
+});
+
+test("rate limits slow the import down instead of failing it", async () => {
+  const { client, run, sleeps } = buildImporter();
+  Object.assign(client.behaviour, { failWrites: 2, failStatus: 429 });
+  const result = await run({ transactions: INPUT });
+
+  assert.equal(result.created.length, 9);
+  assert.equal(client.created.length, 9);
+  assert.deepEqual(sleeps, [2000]);
+});
+
+test("a failed write reports what was saved and is not repeated", async () => {
+  const { client, run } = buildImporter();
+  Object.assign(client.behaviour, { failAfter: 2, failWrites: 1, failStatus: 500 });
+  const saved: number[] = [];
+
+  await assert.rejects(
+    run({ transactions: INPUT, onCreated: (positions) => Promise.resolve(void saved.push(...positions)) }),
+    ToshlApiError,
+  );
+  assert.equal(saved.length, client.created.length);
+  assert.equal(client.calls.filter((call) => call === "createEntry").length, 4);
+});

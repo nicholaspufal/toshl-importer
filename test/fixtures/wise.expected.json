@@ -1,0 +1,37 @@
+{
+  "adapter": "WiseTransactionsCsv",
+  "transactions": [
+    {
+      "vendor": "Mercado Exemplo",
+      "amount": 28.85,
+      "date": "2026-12-02",
+      "currency": "BRL",
+      "source_id": "CARD_TRANSACTION-1"
+    },
+    {
+      "vendor": "Fiction Taxi",
+      "amount": 17.3,
+      "date": "2026-12-01",
+      "currency": "BRL",
+      "source_id": "CARD_TRANSACTION-2"
+    }
+  ],
+  "skipped": [
+    {
+      "row": 4,
+      "reason": "balance conversion",
+      "source_id": "BALANCE-3",
+      "date": "2026-12-01",
+      "amount": "100.00",
+      "currency": "USD"
+    },
+    {
+      "row": 5,
+      "reason": "credit",
+      "source_id": "TRANSFER-4",
+      "date": "2026-12-01",
+      "amount": "100.00",
+      "currency": "USD"
+    }
+  ]
+}
