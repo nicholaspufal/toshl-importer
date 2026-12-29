@@ -1,0 +1,16 @@
+{
+  "version": "5",
+  "specifiers": {
+    "npm:postgres@4.4.0": "4.4.0"
+  },
+  "npm": {
+    "postgres@4.4.0": {
+      "integrity": "sha512-OR7jbRWqjJO0XIKDPkNF7la2bG0ANYGYsrdOsU/CuaPmU+ACp8KsUrlrRlXA6BghcImnLswCI3NZABcdguKs6w=="
+    }
+  },
+  "workspace": {
+    "dependencies": [
+      "npm:postgres@4.4.0"
+    ]
+  }
+}

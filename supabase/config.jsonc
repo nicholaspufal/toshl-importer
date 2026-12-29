@@ -1,0 +1,9 @@
+{
+  "$schema": "https://supabase.com/schemas/config/v1.json",
+  "project_id": "toshl-importer",
+  "auth": { "enable_signup": false },
+  "functions": {
+    // The function checks the access token itself, and /api/health is public.
+    "api": { "verify_jwt": false }
+  }
+}
