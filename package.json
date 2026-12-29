@@ -10,7 +10,7 @@
     "dev": "node scripts/dev.ts",
     "dev:real": "node scripts/dev.ts --real",
     "build": "node scripts/build.ts",
-    "typecheck": "tsc -p tsconfig.json && deno check --config supabase/functions/api/deno.json supabase/functions/api/index.ts",
+    "typecheck": "tsc -p tsconfig.json && DENO_DIR=tmp/deno deno check --config supabase/functions/api/deno.json supabase/functions/api/index.ts",
     "test": "node --test \"test/**/*.test.ts\"",
     "test:e2e": "playwright test --config test/e2e/playwright.config.ts",
     "check": "yarn -s typecheck && yarn -s test && yarn -s test:e2e",
@@ -26,6 +26,7 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.4",
+    "@electric-sql/pglite-socket": "^0.3.5",
     "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.12",
     "deno": "^2.9.10",

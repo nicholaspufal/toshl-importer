@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "settings": {
+    "toshl_api_token": "",
+    "toshl_account_id": "1000001",
+    "base_currency": "CAD",
+    "refund_category": "Refund",
+    "salary_minimum": 3000,
+    "owners": [
+      { "name": "Alex", "accounts": ["WKTEST0001CAD", "10000001"], "income_tag": "Alex" },
+      { "name": "Sam", "accounts": ["WKTEST0002CAD", "10000002"], "income_tag": "sam" }
+    ]
+  },
+  "vendor_rules": [
+    { "match": "^PAYMENT RECEIVED", "ignore": true },
+    { "match": "SALARY ALEX", "vendor": "Alex", "income_category": "Salary", "tags": ["Alex"] },
+    { "match": "SALARY SAM", "vendor": "Sam", "income_category": "Salary", "tags": ["sam"] },
+    { "match": "EXAMPLE EMPLOYER", "vendor": "Example Employer", "income_category": "Salary", "tags": ["example employer"] },
+    { "match": "INTEREST", "vendor": "Interest", "income_category": "Other", "tags": ["interest"] },
+    { "match": "^DEPOSIT$", "vendor": "Deposit", "income_category": "Other", "tags": ["deposit"] },
+    { "match": "EXAMPLE EATS", "vendor": "Example Eats", "category": "Food & Drinks", "tags": ["Example Eats", "restaurant"] },
+    { "match": "SAMPLE COFFEE", "vendor": "Sample Coffee", "category": "Food & Drinks", "tags": ["Sample Coffee", "coffee"] },
+    { "match": "TEST GROCER", "vendor": "Test Grocer", "category": "Home & Utilities", "tags": ["TEST GROCER", "market"] },
+    { "match": "DEMO PHARMACY", "vendor": "Demo Pharmacy", "category": "Health & Personal Care", "tags": ["Pharmacy", "market", "health"] },
+    { "match": "PLACEHOLDER AIR(LINES)?", "vendor": "Placeholder Air", "category": "Leisure", "tags": ["Placeholder Air", "flight"] },
+    { "match": "MOCK GAMES", "vendor": "Mock Games", "category": "Subscriptions", "tags": ["Mock Games", "game"] },
+    { "match": "FICTION TAXI", "vendor": "Fiction Taxi", "category": "Transport", "tags": ["Fiction Taxi", "taxi"] },
+    { "match": "PET SHOP", "vendor": "Pet Shop", "category": "Pet", "tags": ["Pet Shop", "pet"] },
+    { "match": "PHONE CO", "vendor": "Phone Co", "category": "Bill", "tags": ["Phone Co", "mobile"] },
+    { "match": "SAMPLE LANDLORD", "vendor": "Sample Landlord", "category": "Bill", "tags": ["sample landlord", "rent"] },
+    { "match": "INSURANCE CO", "vendor": "Insurance Co", "category": "Bill", "tags": ["insurance co", "insurance"] },
+    { "match": "MERCADO EXEMPLO", "vendor": "Mercado Exemplo", "category": "Home & Utilities", "tags": ["mercado exemplo", "market"] }
+  ]
+}

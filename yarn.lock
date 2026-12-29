@@ -89,6 +89,11 @@
   resolved "https://registry.npmjs.org/@deno/win32-x64/-/win32-x64-2.9.10.tgz#c1d58aab7168683950de80dcfeb3e435691c72e2"
   integrity sha512-MNLQPWNm4DgeMOUIswIfBT5oyIhQJsMvlvYR6ARQ7t6Bv9EQXLc8X9iFTJ14fP13zbeTrMntCAHm0CebMZRF9w==
 
+"@electric-sql/pglite-socket@^0.3.5":
+  version "0.3.5"
+  resolved "https://registry.npmjs.org/@electric-sql/pglite-socket/-/pglite-socket-0.3.5.tgz#ab8adbd46a54470d6efd38445325a725dd878274"
+  integrity sha512-gJqvTtBGqsrfXXbu/BTzooIbrGhny5uBJYXHQpR00fkTN6GMTy+gMxN70SkSBkJ79vwOM5Kq9RCIjsNLVTOzTg==
+
 "@electric-sql/pglite@^0.6.4":
   version "0.6.4"
   resolved "https://registry.npmjs.org/@electric-sql/pglite/-/pglite-0.6.4.tgz#b2a190ff075bdd5c0c581d0747eb105be0d3646a"
