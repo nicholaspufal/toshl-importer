@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="80" viewBox="0 0 320 80" role="img" aria-label="Toshl Importer">
+  <rect x="0" y="12" width="56" height="56" rx="14" fill="#059669"/>
+  <g fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M28 22v20"/>
+    <path d="M21 35l7 7 7-7"/>
+    <path d="M14 46v6a6 6 0 0 0 6 6h16a6 6 0 0 0 6-6v-6"/>
+  </g>
+  <text x="72" y="49" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="28" fill="#0f172a"><tspan font-weight="700">Toshl</tspan><tspan font-weight="400" fill="#475569"> Importer</tspan></text>
+</svg>

@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Toshl Importer</title>
+    <link rel="icon" href="assets/logo-mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="styles.css" />
+    <script src="app.js" type="module"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="Toshl Importer home">
+        <img class="brand-logo brand-logo-light" src="assets/logo.svg" alt="Toshl Importer" />
+        <img class="brand-logo brand-logo-dark" src="assets/logo-dark.svg" alt="Toshl Importer" />
+      </a>
+      <nav class="topbar-actions" aria-label="Account">
+        <span id="env-pill" class="env-pill" hidden></span>
+        <button id="settings-btn" class="ghost" type="button" hidden>Settings</button>
+        <button id="sign-out-btn" class="ghost" type="button" hidden>Sign out</button>
+      </nav>
+    </header>
+
+    <div id="real-banner" class="real-banner" role="alert" hidden>
+      Connected to your real Toshl account. Approving an import here writes to it.
+    </div>
+
+    <main class="shell">
+      <section id="view-loading" class="view is-active" aria-label="Loading">
+        <div class="card center-card">
+          <span class="spinner" aria-hidden="true"></span>
+          <p id="loading-status" class="lede" role="status">Loading</p>
+          <button id="loading-retry" class="secondary" type="button" hidden>Try again</button>
+        </div>
+      </section>
+
+      <section id="view-login" class="view" aria-labelledby="login-title">
+        <form id="login-form" class="card center-card login-card">
+          <h1 id="login-title">Sign in</h1>
+          <label class="form-field">
+            <span class="field-label">Email</span>
+            <input id="login-email" class="text-input" type="email" autocomplete="username" required />
+          </label>
+          <label class="form-field">
+            <span class="field-label">Password</span>
+            <input id="login-password" class="text-input" type="password" autocomplete="current-password" required />
+          </label>
+          <p id="login-error" class="form-error" role="alert" hidden></p>
+          <button id="login-btn" class="primary" type="submit">Sign in</button>
+        </form>
+      </section>
+
+      <section id="view-settings" class="view" aria-labelledby="settings-title">
+        <button id="settings-back" class="back" type="button">
+          <span aria-hidden="true">&larr;</span> Back
+        </button>
+        <div class="hero hero-sm">
+          <h1 id="settings-title">Settings</h1>
+          <p id="settings-sub" class="lede"></p>
+        </div>
+        <form id="settings-form" class="card settings-form">
+          <div class="form-grid">
+            <label class="form-field">
+              <span class="field-label">Toshl API token</span>
+              <input id="settings-token" class="text-input" type="password" autocomplete="off" />
+              <span id="settings-token-hint" class="hint"></span>
+            </label>
+            <label class="form-field">
+              <span class="field-label">Toshl account ID</span>
+              <input id="settings-account" class="text-input" type="text" autocomplete="off" />
+              <span class="hint">New entries go to this account.</span>
+            </label>
+            <label class="form-field">
+              <span class="field-label">Base currency</span>
+              <input id="settings-currency" class="text-input" type="text" maxlength="3" placeholder="CAD" />
+              <span class="hint">The currency of that account.</span>
+            </label>
+            <label class="form-field">
+              <span class="field-label">Refund category</span>
+              <input id="settings-refund" class="text-input" type="text" />
+              <span class="hint">An income category that exists in Toshl.</span>
+            </label>
+            <label class="form-field">
+              <span class="field-label">Smallest salary deposit</span>
+              <input id="settings-salary" class="text-input" type="number" min="0" step="0.01" />
+              <span class="hint">Smaller deposits in partial chequing statements are skipped.</span>
+            </label>
+          </div>
+
+          <div class="section-head">
+            <div>
+              <h2>Account owners</h2>
+              <p class="hint">Only needed for chequing statements. Links bank accounts to a person and tags their income.</p>
+            </div>
+            <button id="add-owner" class="secondary" type="button">Add owner</button>
+          </div>
+          <div id="owner-list" class="owner-list"></div>
+
+          <p id="settings-error" class="form-error" role="alert" hidden></p>
+          <div class="card-actions card-actions-end">
+            <button id="settings-save" class="primary" type="submit">Save settings</button>
+          </div>
+        </form>
+      </section>
+
+      <section id="view-upload" class="view" aria-labelledby="upload-title">
+        <div class="hero">
+          <p class="eyebrow">Statement import</p>
+          <h1 id="upload-title">Drop your statements.<br />Review. Import.</h1>
+          <p class="lede">
+            Amex, Wealthsimple and Wise exports are detected automatically. Nothing is
+            sent to Toshl until you approve the preview.
+          </p>
+        </div>
+
+        <div id="resume-banner" class="alert warning resume-banner" role="status" hidden>
+          <div>
+            <strong>An import did not finish.</strong>
+            <span id="resume-note"></span>
+          </div>
+          <button id="resume-btn" class="secondary" type="button">Resume</button>
+        </div>
+
+        <div class="card">
+          <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Upload statements">
+            <input id="file-input" class="visually-hidden" type="file" accept=".csv,.json,text/csv,application/json" tabindex="-1" aria-hidden="true" multiple />
+            <span class="drop-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 16V4" />
+                <path d="m7 9 5-5 5 5" />
+                <path d="M5 16v2a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2" />
+              </svg>
+            </span>
+            <p class="drop-title">Drag and drop statements here</p>
+            <p class="drop-hint">or <span class="link">browse files</span> &middot; CSV or JSON</p>
+            <p class="drop-foot">Amex &middot; Wealthsimple &middot; Wise &middot; Canonical JSON &middot; detected by content</p>
+          </div>
+
+          <div id="file-panel" class="file-panel" hidden>
+            <div class="file-panel-head">
+              <h2>Ready to parse</h2>
+              <button id="clear-btn" class="ghost" type="button">Clear</button>
+            </div>
+            <ul id="file-list" class="file-list"></ul>
+          </div>
+
+          <div id="upload-error" class="alert danger" role="alert" hidden></div>
+
+          <div class="card-actions">
+            <p id="upload-status" class="hint" role="status">No files selected</p>
+            <button id="parse-btn" class="primary" type="button" disabled>Review statements</button>
+          </div>
+        </div>
+
+        <ol class="steps" aria-label="Import steps">
+          <li class="step is-current"><span class="step-num">1</span> Upload</li>
+          <li class="step"><span class="step-num">2</span> Validation</li>
+          <li class="step"><span class="step-num">3</span> Import</li>
+        </ol>
+      </section>
+
+      <section id="view-preview" class="view" aria-labelledby="preview-title">
+        <button id="back-btn" class="back" type="button">
+          <span aria-hidden="true">&larr;</span> Back to upload
+        </button>
+
+        <div class="hero hero-sm">
+          <p class="eyebrow">Step 2 of 3 &middot; Validation</p>
+          <h1 id="preview-title">Review before importing</h1>
+          <p id="preview-sub" class="lede"></p>
+        </div>
+
+        <div id="preflight-ok" class="alert success" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m5 13 4 4L19 7" />
+          </svg>
+          <div>
+            <strong>All vendors mapped.</strong>
+            <span>Review the translated entries below, then approve the import.</span>
+          </div>
+        </div>
+
+        <div id="missing-categories" class="alert warning" role="alert" hidden></div>
+
+        <div id="partial-warning" class="alert warning" role="alert" hidden>
+          <div>
+            <strong>Partial Wealthsimple chequing statement detected.</strong>
+            <span>Only salary deposits will be imported; other rows are skipped.</span>
+          </div>
+        </div>
+
+
+        <div class="stats">
+          <div class="stat">
+            <span class="stat-label">Statements</span>
+            <strong id="stat-files" class="stat-value">0</strong>
+          </div>
+          <div class="stat">
+            <span class="stat-label">Transactions</span>
+            <strong id="stat-txns" class="stat-value">0</strong>
+          </div>
+          <div class="stat">
+            <span class="stat-label">Expenses</span>
+            <strong id="stat-expenses" class="stat-value">$0.00</strong>
+          </div>
+          <div class="stat">
+            <span class="stat-label">Income</span>
+            <strong id="stat-refunds" class="stat-value is-refund">$0.00</strong>
+          </div>
+        </div>
+
+        <div class="card import-options">
+          <div class="option-row">
+            <div>
+              <h2>Import options</h2>
+              <p class="hint">Only include transactions on or after this date.</p>
+            </div>
+            <div class="cut-date-control">
+              <label class="date-field" for="cut-date">
+                <span class="field-label">Cut date</span>
+                <input id="cut-date" type="date" />
+              </label>
+              <button id="cut-date-clear" class="ghost" type="button" hidden>Clear</button>
+            </div>
+          </div>
+          <p id="cut-date-status" class="hint" role="status"></p>
+        </div>
+
+        <div class="card file-summary-card">
+          <div class="section-head">
+            <div>
+              <h2>Files</h2>
+              <p class="hint">Only the parsed rows are kept, until the import is done.</p>
+            </div>
+          </div>
+          <ul id="preview-files" class="preview-files"></ul>
+        </div>
+
+        <div id="needs-mapping-section" class="mapping-section needs-mapping" hidden>
+          <div class="section-head">
+            <div class="section-title">
+              <h2>Needs mapping</h2>
+              <span id="unmapped-count" class="count-pill is-warning">0 vendors</span>
+            </div>
+            <p class="hint">Define a rule to continue. Import is blocked until every vendor is mapped.</p>
+            <p id="staged-note" class="hint staged-note" role="status" hidden></p>
+          </div>
+          <div id="unmapped-list" class="unmapped-list"></div>
+          <div id="bulk-bar" class="bulk-bar" hidden>
+            <div class="bulk-bar-copy">
+              <strong id="bulk-bar-count">0 mappings ready</strong>
+              <span class="hint">Drafts live in this browser only until you save them.</span>
+            </div>
+            <button id="bulk-save-btn" class="primary" type="button">Save all mappings</button>
+          </div>
+          <p id="bulk-error" class="form-error bulk-error" role="alert" hidden></p>
+        </div>
+
+        <div id="mapped-pending" class="mapping-section" hidden>
+          <div class="alert warning" role="status">
+            <div>
+              <strong>Import preview pending.</strong>
+              <span id="mapped-pending-note">Resolve the remaining issues to run duplicate checks and review the Toshl translation.</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="mapped-section" class="mapping-section mapped-section">
+          <div class="section-head">
+            <div class="section-title">
+              <h2>Mapped</h2>
+              <span id="mapped-count" class="count-pill is-success">0 transactions</span>
+            </div>
+            <p id="mapped-summary" class="hint"></p>
+          </div>
+
+          <div class="card table-card">
+            <div class="table-head">
+              <div>
+                <h2>Translation preview</h2>
+                <p class="hint">Amounts are shown as they will appear in Toshl. Exclude a row to keep it out of this import.</p>
+              </div>
+              <label class="search">
+                <span class="visually-hidden">Filter transactions</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7" />
+                  <path d="m20 20-3.5-3.5" />
+                </svg>
+                <input id="filter-input" type="search" placeholder="Filter vendor, category, or tag" />
+              </label>
+            </div>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Date</th>
+                    <th scope="col">Raw description</th>
+                    <th scope="col">Vendor</th>
+                    <th scope="col">Category</th>
+                    <th scope="col">Tags</th>
+                    <th scope="col" class="align-right">Amount</th>
+                    <th scope="col">Status</th>
+                    <th scope="col" aria-label="Actions"></th>
+                  </tr>
+                </thead>
+                <tbody id="txn-body"></tbody>
+              </table>
+              <p id="table-empty" class="table-empty" hidden>No transactions match that filter.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="card-actions card-actions-end review-actions">
+          <button id="cancel-btn" class="secondary" type="button">Cancel</button>
+          <p id="approve-note" class="action-note" role="status">Resolve missing mappings to continue.</p>
+          <button id="approve-btn" class="primary" type="button" disabled>Approve &amp; import</button>
+        </div>
+      </section>
+
+      <section id="view-importing" class="view" aria-labelledby="importing-title">
+        <div class="card center-card">
+          <span id="import-spinner" class="spinner" aria-hidden="true"></span>
+          <h1 id="importing-title">Importing to Toshl</h1>
+          <p id="import-status" class="lede" role="status">Validating transactions</p>
+          <progress id="import-progress" class="import-progress" aria-label="Entries saved"></progress>
+          <p id="import-slow" class="hint" role="status" hidden>Still working. Toshl is taking longer than usual to answer.</p>
+          <div id="import-error" class="alert danger import-error" role="alert" hidden></div>
+          <div id="import-error-actions" class="success-actions" hidden>
+            <button id="import-retry" class="primary" type="button">Retry</button>
+            <button id="import-back" class="secondary" type="button">Back to review</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-success" class="view" aria-labelledby="success-title">
+        <div class="card center-card">
+          <span class="success-check" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m5 13 4 4L19 7" />
+            </svg>
+          </span>
+          <p class="eyebrow">Step 3 of 3</p>
+          <h1 id="success-title">Import complete</h1>
+          <p id="success-sub" class="lede"></p>
+
+          <div class="stats">
+            <div class="stat">
+              <span class="stat-label">Created</span>
+              <strong id="stat-created" class="stat-value">0</strong>
+            </div>
+            <div class="stat">
+              <span class="stat-label">Skipped</span>
+              <strong id="stat-skipped" class="stat-value">0</strong>
+            </div>
+            <div class="stat">
+              <span class="stat-label">Ignored</span>
+              <strong id="stat-ignored" class="stat-value">0</strong>
+            </div>
+            <div class="stat">
+              <span class="stat-label">Excluded</span>
+              <strong id="stat-excluded" class="stat-value">0</strong>
+            </div>
+          </div>
+
+          <div class="success-actions">
+            <button id="again-btn" class="primary" type="button">Import more statements</button>
+            <a class="secondary" href="https://toshl.com" target="_blank" rel="noreferrer noopener">Open Toshl</a>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <datalist id="tag-suggestions"></datalist>
+
+    <div id="mapping-modal" class="modal" hidden>
+      <div class="modal-backdrop" data-close-modal></div>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="mapping-modal-title">
+        <div class="modal-head">
+          <div>
+            <p class="eyebrow">Vendor rule</p>
+            <h2 id="mapping-modal-title">Edit mapping</h2>
+            <p id="mapping-modal-sub" class="hint"></p>
+          </div>
+          <button id="modal-close" class="icon-btn" type="button" aria-label="Close mapping editor">&times;</button>
+        </div>
+        <div id="modal-form-body"></div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" role="status" hidden></div>
+
+    <footer class="foot">
+      Statement files are not stored &middot; parsed rows are deleted after the import
+    </footer>
+  </body>
+</html>

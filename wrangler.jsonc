@@ -1,0 +1,11 @@
+{
+  "name": "toshl-importer",
+  "main": "app/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": "./dist", "binding": "ASSETS" },
+  // Every other day. Supabase pauses free projects after about a week without
+  // database activity.
+  "triggers": { "crons": ["17 9 */2 * *"] }
+}

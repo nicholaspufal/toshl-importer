@@ -1,0 +1,977 @@
+import { api, ApiError, type ImportSummary, type Preview, type PreviewTransaction, type Progress } from "./lib/api.ts";
+import { $, button, el, plural, setBusy, setMessage } from "./lib/dom.ts";
+import { formatAmount, formatDate, formatFileSize, formatMoney, titleCase } from "./lib/format.ts";
+import { buildMappingForm, type MappingValues } from "./lib/mapping_form.ts";
+import { accessToken, SignedOutError, signIn, signOut } from "./lib/session.ts";
+import { loadSettings, setUpSettings } from "./lib/settings_view.ts";
+
+type Kind = "expense" | "income";
+type UnmappedGroup = Preview["unmapped"][number];
+type Draft = MappingValues & { kind: Kind };
+type View = "loading" | "login" | "settings" | "upload" | "preview" | "importing" | "success";
+
+interface Config {
+  mode: "hosted" | "fake" | "local-real";
+  missing_settings: string[];
+  interrupted: { session_id: string; created: number } | null;
+}
+
+const MODE_LABELS = { hosted: "", fake: "Local · Fake Toshl", "local-real": "Local · Real Toshl" };
+const FALLBACK_CATEGORY = { expense: "Purchases", income: "Other" };
+const SOURCE_ICONS: Record<string, string> = { Wealthsimple: "WS", Canonical: "JSON" };
+const SLOW_AFTER_MS = 8_000;
+
+const state = {
+  config: null as Config | null,
+  files: [] as File[],
+  preview: null as Preview | null,
+  excludedRows: new Set<number>(),
+  refreshing: false,
+  // Mappings waiting in this browser, by normalized vendor.
+  drafts: new Map<string, Draft>(),
+  editing: new Set<string>(),
+  saving: new Set<string>(),
+  draftErrors: new Map<string, string>(),
+  // Forms stay the same elements across renders, so typing is never lost.
+  forms: new Map<string, HTMLElement>(),
+};
+
+const parseBtn = $<HTMLButtonElement>("parse-btn");
+const approveBtn = $<HTMLButtonElement>("approve-btn");
+const bulkSaveBtn = $<HTMLButtonElement>("bulk-save-btn");
+const fileInput = $<HTMLInputElement>("file-input");
+const filterInput = $<HTMLInputElement>("filter-input");
+const cutDateInput = $<HTMLInputElement>("cut-date");
+const cutDateClear = $<HTMLButtonElement>("cut-date-clear");
+const dropzone = $("dropzone");
+const uploadStatus = $("upload-status");
+const uploadError = $("upload-error");
+const approveNote = $("approve-note");
+const cutDateStatus = $("cut-date-status");
+const mappingModal = $("mapping-modal");
+const importProgress = $<HTMLProgressElement>("import-progress");
+
+/* Navigation and account */
+
+function showView(name: View): void {
+  document.querySelectorAll(".view").forEach((view) => {
+    view.classList.toggle("is-active", view.id === `view-${name}`);
+  });
+  const signedIn = name !== "login" && name !== "loading";
+  $("settings-btn").hidden = !signedIn || name === "importing";
+  $("sign-out-btn").hidden = !signedIn || name === "importing";
+  window.scrollTo({ top: 0, behavior: "instant" });
+}
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+function showToast(message: string): void {
+  setMessage($("toast"), message);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => setMessage($("toast"), ""), 4000);
+}
+
+// Returns true when the failure was a lost sign-in, which takes over the page.
+function handledSignOut(error: unknown): boolean {
+  if (!(error instanceof SignedOutError)) return false;
+  setMessage($("login-error"), error.message);
+  showView("login");
+  return true;
+}
+
+function errorText(error: unknown): string {
+  const { message } = error as Error;
+  const details = error instanceof ApiError && Array.isArray(error.details) ? error.details : [];
+  const files = details.filter((detail) => detail?.name && detail?.message);
+  return [message, ...files.map((detail) => `${detail.name}: ${detail.message}.`)].join(" ");
+}
+
+async function start(): Promise<void> {
+  showView("loading");
+  $("loading-status").textContent = "Loading";
+  $("loading-retry").hidden = true;
+
+  try {
+    await accessToken();
+  } catch (error) {
+    setMessage($("login-error"), "");
+    if (error instanceof SignedOutError) return showView("login");
+    return failStart(error);
+  }
+
+  try {
+    await loadConfig();
+    if (state.config!.missing_settings.length > 0) await openSettings();
+    else showView("upload");
+  } catch (error) {
+    if (!handledSignOut(error)) failStart(error);
+  }
+}
+
+function failStart(error: unknown): void {
+  $("loading-status").textContent = (error as Error).message;
+  $("loading-retry").hidden = false;
+}
+
+async function loadConfig(): Promise<void> {
+  const config = await api<Config>("/api/config");
+  state.config = config;
+  setMessage($("env-pill"), MODE_LABELS[config.mode]);
+  $("real-banner").hidden = config.mode !== "local-real";
+  $("resume-banner").hidden = !config.interrupted;
+
+  if (config.interrupted) {
+    $("resume-note").textContent = `${plural(config.interrupted.created, "entry", "entries")} ` +
+      `${config.interrupted.created === 1 ? "is" : "are"} already in Toshl. Resuming will not repeat them.`;
+  }
+}
+
+async function openSettings(): Promise<void> {
+  try {
+    await loadSettings(state.config?.missing_settings ?? []);
+    $("settings-back").hidden = (state.config?.missing_settings.length ?? 0) > 0;
+    showView("settings");
+  } catch (error) {
+    if (!handledSignOut(error)) showToast((error as Error).message);
+  }
+}
+
+async function submitLogin(event: SubmitEvent): Promise<void> {
+  event.preventDefault();
+  const submit = $<HTMLButtonElement>("login-btn");
+  const password = $<HTMLInputElement>("login-password");
+  setMessage($("login-error"), "");
+  submit.disabled = true;
+  submit.textContent = "Signing in...";
+
+  try {
+    await signIn($<HTMLInputElement>("login-email").value.trim(), password.value);
+    password.value = "";
+    await start();
+  } catch (error) {
+    setMessage($("login-error"), (error as Error).message);
+  } finally {
+    submit.disabled = false;
+    submit.textContent = "Sign in";
+  }
+}
+
+/* Upload */
+
+function renderFiles(): void {
+  const items = state.files.map((file) => {
+    const kind = file.name.toLowerCase().endsWith(".json") ? "JSON" : "CSV";
+    const icon = el("span", "file-icon", kind);
+    icon.setAttribute("aria-hidden", "true");
+
+    return el(
+      "li",
+      "file-item",
+      icon,
+      el(
+        "div",
+        "",
+        el("div", "file-name", file.name),
+        el("div", "file-meta", `${kind} · ${formatFileSize(file.size)}`),
+      ),
+      el("span", "file-badge", kind),
+      button("×", "icon-btn", () => {
+        state.files = state.files.filter((entry) => entry !== file);
+        renderFiles();
+      }, `Remove ${file.name}`),
+    );
+  });
+
+  $("file-list").replaceChildren(...items);
+  $("file-panel").hidden = state.files.length === 0;
+  parseBtn.disabled = state.files.length === 0;
+  setBusy(
+    uploadStatus,
+    state.files.length === 0 ? "No files selected" : `${plural(state.files.length, "statement")} selected`,
+    false,
+  );
+}
+
+function addFiles(incoming: Iterable<File>): void {
+  const errors: string[] = [];
+
+  for (const file of incoming) {
+    if (!/\.(csv|json)$/i.test(file.name)) {
+      errors.push(`${file.name} is not a CSV or JSON file.`);
+    } else if (file.size > 5 * 1024 * 1024) {
+      errors.push(`${file.name} is larger than 5 MB.`);
+    } else if (!state.files.some((entry) => entry.name === file.name && entry.size === file.size)) {
+      state.files.push(file);
+    }
+  }
+
+  setMessage(uploadError, errors.join(" "));
+  fileInput.value = "";
+  renderFiles();
+}
+
+function clearFiles(): void {
+  state.files = [];
+  setMessage(uploadError, "");
+  fileInput.value = "";
+  renderFiles();
+}
+
+async function submitPreview(): Promise<void> {
+  const body = new FormData();
+  state.files.forEach((file) => body.append("files[]", file, file.name));
+
+  await openPreview("Uploading", (onProgress) =>
+    api<Preview>("/api/preview", { method: "POST", body, onProgress }));
+}
+
+async function resumeImport(): Promise<void> {
+  const interrupted = state.config?.interrupted;
+  if (!interrupted) return;
+
+  await openPreview("Opening the unfinished import", (onProgress) =>
+    api<Preview>(`/api/sessions/${interrupted.session_id}/refresh`, {
+      method: "POST",
+      body: { reload: true },
+      onProgress,
+    }));
+}
+
+async function openPreview(
+  firstStep: string,
+  load: (onProgress: (progress: Progress) => void) => Promise<Preview>,
+): Promise<void> {
+  const resumeBtn = $<HTMLButtonElement>("resume-btn");
+  parseBtn.disabled = true;
+  resumeBtn.disabled = true;
+  parseBtn.textContent = "Reviewing...";
+  setMessage(uploadError, "");
+  setBusy(uploadStatus, firstStep, true);
+
+  try {
+    const preview = await load((progress) => {
+      if (progress.type === "step") setBusy(uploadStatus, progress.message, true);
+    });
+
+    clearDrafts();
+    state.forms.clear();
+    state.excludedRows = new Set(preview.excluded_rows);
+    filterInput.value = "";
+    applyPreview(preview);
+    showView("preview");
+  } catch (error) {
+    if (!handledSignOut(error)) setMessage(uploadError, errorText(error));
+  } finally {
+    parseBtn.textContent = "Review statements";
+    resumeBtn.disabled = false;
+    renderFiles();
+  }
+}
+
+/* Review */
+
+function applyPreview(preview: Preview): void {
+  state.preview = preview;
+
+  // A draft only makes sense while its vendor is still unmapped.
+  const known = new Set(preview.unmapped.map((group) => group.normalized));
+  for (const collection of [state.drafts, state.draftErrors, state.forms, state.editing]) {
+    [...collection.keys()].forEach((key) => {
+      if (!known.has(key)) collection.delete(key);
+    });
+  }
+
+  $("tag-suggestions").replaceChildren(...preview.tag_suggestions.map((tag) => new Option(tag, tag)));
+  renderPreviewFiles(preview);
+  renderUnmapped();
+  renderTransactions();
+  renderMissingCategories(preview);
+  renderCutDate(preview);
+  $("partial-warning").hidden = !preview.files.some((file) => file.partial);
+  $("mapped-section").hidden = preview.status !== "ready" || preview.transactions.length === 0;
+  renderTotals();
+}
+
+function renderPreviewFiles(preview: Preview): void {
+  const items = preview.files.map((file) => {
+    const [bank] = file.source.split(" ");
+    const icon = el("span", `file-icon is-${bank.toLowerCase()}`, SOURCE_ICONS[bank] ?? bank.slice(0, 4).toUpperCase());
+    icon.setAttribute("aria-hidden", "true");
+
+    const meta = [
+      file.source,
+      plural(file.transactions, "transaction"),
+      ...(file.skipped.length > 0 ? [`${file.skipped.length} skipped`] : []),
+      ...file.owners,
+      ...file.accounts,
+    ].join(" · ");
+    const item = el(
+      "li",
+      "preview-file",
+      icon,
+      el("div", "preview-file-body", el("div", "file-name", file.name), el("div", "file-meta", meta)),
+    );
+
+    if (file.skipped.length > 0) {
+      const list = el(
+        "ul",
+        "skipped-list",
+        ...file.skipped.map((row) => el("li", "", `Row ${row.row}: ${row.reason}`)),
+      );
+      list.hidden = true;
+      const toggle = button("View skipped", "ghost skipped-toggle", () => {
+        list.hidden = !list.hidden;
+        toggle.textContent = list.hidden ? "View skipped" : "Hide skipped";
+      });
+      item.append(toggle, list);
+    }
+
+    return item;
+  });
+
+  $("preview-files").replaceChildren(...items);
+}
+
+// The server's totals, minus what is excluded in this browser.
+function displayStats(preview: Preview) {
+  const stats = { ...preview.stats, excluded: 0 };
+
+  for (const row of preview.transactions) {
+    if (!state.excludedRows.has(row.row_index) || row.status === "ignore") continue;
+
+    stats.excluded += 1;
+    if (row.account_amount < 0) stats.refunds += row.account_amount;
+    else stats.expenses -= row.account_amount;
+    if (row.status === "create") stats.to_create -= 1;
+    else stats.skipped -= 1;
+  }
+
+  return { ...stats, expenses: Math.max(0, stats.expenses), refunds: Math.max(0, stats.refunds) };
+}
+
+function renderTotals(): void {
+  const { preview } = state;
+  if (!preview) return;
+  const stats = displayStats(preview);
+
+  $("stat-files").textContent = String(stats.statements);
+  $("stat-txns").textContent = String(stats.transactions);
+  $("stat-expenses").textContent = formatMoney(stats.expenses, preview.base_currency);
+  $("stat-refunds").textContent = formatMoney(stats.refunds, preview.base_currency);
+  $("preview-sub").textContent = `${plural(stats.statements, "statement")} detected. ` +
+    `Review ${plural(stats.transactions, "transaction")} and their Toshl translation before importing.`;
+  $("mapped-count").textContent = plural(preview.transactions.length, "transaction");
+  $("mapped-summary").textContent =
+    `${stats.to_create} to create · ${stats.skipped} skipped · ${stats.ignored} ignored · ${stats.excluded} excluded`;
+  updateReviewState();
+}
+
+function updateReviewState(): void {
+  const { preview } = state;
+  if (!preview) return;
+
+  const { transactions, status, unmapped } = preview;
+  const allExcluded = transactions.length > 0 && transactions.every((row) => state.excludedRows.has(row.row_index));
+  const ready = status === "ready" && transactions.length > 0 && !allExcluded;
+  const allStaged = unmapped.length > 0 && unmapped.every((group) => state.drafts.has(group.normalized));
+
+  approveBtn.disabled = !ready || state.refreshing;
+  $("preflight-ok").hidden = !ready;
+
+  let note = "Everything is ready. Nothing is sent until you approve.";
+  if (state.refreshing) note = "Updating preview...";
+  else if (status === "empty") note = emptyMessage(preview);
+  else if (status === "missing_categories") note = "Create missing Toshl categories to continue.";
+  else if (status === "needs_mapping") {
+    note = allStaged ? "Press Save all mappings to apply your staged mappings." : "Resolve missing mappings to continue.";
+  } else if (allExcluded) note = "All transactions are excluded. Restore at least one to import.";
+  approveNote.textContent = note;
+
+  $("mapped-pending").hidden = status === "ready" || status === "empty";
+  let pending = "Create the missing Toshl categories to run duplicate checks and review the Toshl translation.";
+  if (status === "needs_mapping") {
+    const mapped = transactions.length > 0 ? `${plural(transactions.length, "mapped transaction")} ready. ` : "";
+    pending = allStaged
+      ? "Save all mappings to run duplicate checks and review the Toshl translation."
+      : `${mapped}Resolve ${plural(unmapped.length, "vendor")} to run duplicate checks and review the Toshl translation.`;
+  }
+  $("mapped-pending-note").textContent = pending;
+}
+
+function emptyMessage(preview: Preview): string {
+  return preview.cut_date ? `No transactions on or after ${preview.cut_date}.` : "No transactions to import.";
+}
+
+function renderCutDate(preview: Preview): void {
+  cutDateInput.value = preview.cut_date ?? "";
+  cutDateClear.hidden = !preview.cut_date;
+
+  let message = "All parsed transactions are included.";
+  if (preview.status === "empty") message = emptyMessage(preview);
+  else if (preview.cut_date) {
+    message = `Showing transactions on or after ${preview.cut_date}. ` +
+      `${plural(preview.filtered_out, "older transaction")} excluded.`;
+  }
+  setBusy(cutDateStatus, message, false);
+}
+
+function renderMissingCategories(preview: Preview): void {
+  const container = $("missing-categories");
+  container.hidden = preview.missing_categories.length === 0;
+  if (container.hidden) return container.replaceChildren();
+
+  const retry = button("Check again", "secondary", async () => {
+    retry.disabled = true;
+    retry.textContent = "Checking...";
+    if (await refreshPreview({ reload: true })) showToast("Preview updated from Toshl.");
+    retry.disabled = false;
+    retry.textContent = "Check again";
+  });
+
+  container.replaceChildren(
+    el(
+      "div",
+      "",
+      el("strong", "", "Missing Toshl categories."),
+      el("span", "", " Create them in Toshl, then check again."),
+      el(
+        "ul",
+        "missing-list",
+        ...preview.missing_categories.map(({ name, type }) => el("li", "", `${name} (${type})`)),
+      ),
+    ),
+    retry,
+  );
+}
+
+async function refreshPreview(body: { cut_date?: string | null; reload?: boolean }): Promise<boolean> {
+  if (!state.preview || state.refreshing) return false;
+
+  state.refreshing = true;
+  cutDateInput.disabled = true;
+  cutDateClear.disabled = true;
+  setBusy(cutDateStatus, "Updating preview", true);
+  updateReviewState();
+
+  try {
+    applyPreview(
+      await api<Preview>(`/api/sessions/${state.preview.session_id}/refresh`, {
+        method: "POST",
+        body,
+        onProgress: (progress) => {
+          if (progress.type === "step") setBusy(cutDateStatus, progress.message, true);
+        },
+      }),
+    );
+    return true;
+  } catch (error) {
+    renderCutDate(state.preview);
+    if (!handledSignOut(error)) showToast((error as Error).message);
+    return false;
+  } finally {
+    state.refreshing = false;
+    cutDateInput.disabled = false;
+    cutDateClear.disabled = false;
+    updateReviewState();
+  }
+}
+
+async function changeCutDate(cutDate: string | null): Promise<void> {
+  if (await refreshPreview({ cut_date: cutDate })) {
+    showToast(cutDate ? `Cut date set to ${cutDate}.` : "Cut date cleared.");
+  }
+}
+
+/* Mappings */
+
+function clearDrafts(): void {
+  state.drafts.clear();
+  state.editing.clear();
+  state.draftErrors.clear();
+}
+
+function forgetForm(key: string): void {
+  state.editing.delete(key);
+  state.draftErrors.delete(key);
+  state.forms.delete(key);
+}
+
+function categoriesFor(kind: Kind): string[] {
+  const names = kind === "income" ? state.preview?.income_categories : state.preview?.categories;
+  return names?.length ? names : [FALLBACK_CATEGORY[kind]];
+}
+
+function renderUnmapped(): void {
+  const groups = state.preview?.unmapped ?? [];
+  const unsaved = groups.filter((group) => !state.drafts.has(group.normalized));
+  const transactions = unsaved.reduce((sum, group) => sum + group.rows.length, 0);
+  const staged = groups.length - unsaved.length;
+
+  $("needs-mapping-section").hidden = groups.length === 0;
+  $("unmapped-count").textContent = `${plural(unsaved.length, "vendor")} · ${plural(transactions, "transaction")}`;
+  setMessage(
+    $("staged-note"),
+    staged > 0
+      ? `${plural(staged, "mapping")} staged in this browser. A reload clears them; press Save all mappings to keep them.`
+      : "",
+  );
+  $("unmapped-list").replaceChildren(...groups.map(unmappedCard));
+  renderBulkBar();
+  updateReviewState();
+}
+
+function unmappedCard(group: UnmappedGroup): HTMLElement {
+  const { base_currency } = state.preview!;
+  const key = group.normalized;
+  const draft = state.drafts.get(key);
+  const staged = draft !== undefined && !state.editing.has(key);
+  const total = group.rows.reduce((sum, row) => sum + row.account_amount, 0);
+  const meta = [
+    plural(group.rows.length, "transaction"),
+    formatMoney(total, base_currency),
+    ...(group.owner ? [group.owner] : []),
+  ].join(" · ");
+
+  const card = el(
+    "div",
+    staged ? "unmapped-card is-staged" : "unmapped-card",
+    el(
+      "div",
+      "unmapped-head",
+      el("div", "", el("strong", "unmapped-title", key), el("span", "unmapped-meta", meta)),
+      el("p", "unmapped-raw", `Raw: ${group.raw}`),
+    ),
+    el(
+      "div",
+      "unmapped-rows",
+      ...group.rows.map((row) =>
+        el("span", "unmapped-row", `${formatDate(row.date)} · ${formatAmount(row.amount, row.currency, base_currency)}`)
+      ),
+    ),
+    staged ? stagedSummary(group, draft) : mappingForm(group, draft),
+  );
+
+  if (staged && state.draftErrors.has(key)) {
+    const error = el("p", "form-error staged-error", state.draftErrors.get(key)!);
+    error.setAttribute("role", "alert");
+    card.append(error);
+  }
+
+  return card;
+}
+
+function mappingForm(group: UnmappedGroup, draft: Draft | undefined): HTMLElement {
+  const key = group.normalized;
+  const existing = state.forms.get(key);
+  if (existing) return existing;
+
+  const kind = draft?.kind ?? (group.owner && group.kind === "income" ? "income" : "expense");
+  const categories = categoriesFor(kind);
+  const vendor = draft?.vendor ?? titleCase(key);
+  const form = buildMappingForm({
+    vendor,
+    category: draft?.category ?? (categories.includes("Other") && kind === "income" ? "Other" : categories[0]),
+    categories,
+    tags: draft?.tags ?? [vendor],
+    match: key,
+    requireTags: true,
+    submitLabel: draft ? "Update draft" : "Stage mapping",
+    error: state.draftErrors.get(key),
+    onSubmit: (values) => {
+      state.drafts.set(key, { ...values, kind });
+      forgetForm(key);
+      setMessage($("bulk-error"), "");
+      rememberTags(values.tags);
+      renderUnmapped();
+    },
+    onCancel: draft && (() => {
+      state.forms.delete(key);
+      state.editing.delete(key);
+      renderUnmapped();
+    }),
+  });
+
+  state.forms.set(key, form);
+  return form;
+}
+
+function stagedSummary(group: UnmappedGroup, draft: Draft): HTMLElement {
+  const key = group.normalized;
+  const copy = el(
+    "div",
+    "staged-copy",
+    el("strong", "", draft.vendor),
+    el("span", "staged-meta", `${draft.category} · ${draft.tags.join(", ")}`),
+  );
+
+  if (state.saving.has(key)) {
+    const saving = el("span", "hint saving-note");
+    setBusy(saving, "Saving", true);
+    return el("div", "staged-summary", copy, saving);
+  }
+
+  const edit = button("Edit draft", "secondary", () => {
+    state.editing.add(key);
+    renderUnmapped();
+  }, `Edit draft for ${key}`);
+  const remove = button("Remove draft", "ghost", () => {
+    state.drafts.delete(key);
+    forgetForm(key);
+    setMessage($("bulk-error"), "");
+    renderUnmapped();
+  }, `Remove draft for ${key}`);
+
+  return el("div", "staged-summary", copy, el("div", "staged-actions", edit, remove));
+}
+
+function renderBulkBar(): void {
+  const { size: saving } = state.saving;
+  const waiting = state.drafts.size - saving;
+
+  $("bulk-bar").hidden = state.drafts.size === 0;
+  $("needs-mapping-section").setAttribute("aria-busy", String(saving > 0));
+  setBusy(
+    $("bulk-bar-count"),
+    saving > 0
+      ? `Saving ${plural(saving, "mapping")}${waiting > 0 ? ` · ${waiting} more staged` : ""}`
+      : `${plural(waiting, "mapping")} ready`,
+    saving > 0,
+  );
+  bulkSaveBtn.disabled = saving > 0 || waiting === 0;
+  bulkSaveBtn.textContent = saving > 0 ? "Saving..." : "Save all mappings";
+}
+
+function rememberTags(tags: string[]): void {
+  const { preview } = state;
+  if (!preview) return;
+
+  const known = new Set(preview.tag_suggestions.map((tag) => tag.toLowerCase()));
+  const added = tags.map((tag) => tag.toLowerCase()).filter((tag) => !known.has(tag));
+  preview.tag_suggestions.push(...added);
+  $("tag-suggestions").append(...added.map((tag) => new Option(tag, tag)));
+}
+
+// Only the drafts in this batch are locked. Other cards stay editable, and
+// anything staged meanwhile waits for the next save.
+async function saveAllDrafts(): Promise<void> {
+  const { preview } = state;
+  if (!preview || state.saving.size > 0 || state.drafts.size === 0) return;
+
+  const batch = [...state.drafts];
+  state.saving = new Set(batch.map(([key]) => key));
+  state.draftErrors.clear();
+  batch.forEach(([key]) => forgetForm(key));
+  setMessage($("bulk-error"), "");
+  renderUnmapped();
+
+  let saved = "";
+
+  try {
+    const { applied, skipped } = await api<{ applied: number; skipped: number }>("/api/mappings/bulk", {
+      method: "POST",
+      body: {
+        session_id: preview.session_id,
+        rules: batch.map(([, draft]) => ({
+          match: draft.match,
+          vendor: draft.vendor,
+          tags: draft.tags,
+          [draft.kind === "income" ? "income_category" : "category"]: draft.category,
+        })),
+      },
+    });
+    saved = `${plural(applied, "mapping")} saved${skipped > 0 ? `, ${skipped} already existed` : ""}`;
+
+    const updated = await api<Preview>(`/api/sessions/${preview.session_id}/refresh`, { method: "POST", body: {} });
+    state.saving.clear();
+    applyPreview(updated);
+    showToast(`${saved}. Preview updated.`);
+  } catch (error) {
+    state.saving.clear();
+
+    if (error instanceof ApiError && !saved && Array.isArray(error.details)) {
+      error.details.forEach(({ match, message }) => state.draftErrors.set(match, message));
+    }
+    if (!handledSignOut(error)) {
+      const { message } = error as Error;
+      setMessage(
+        $("bulk-error"),
+        saved ? `${saved}, but the preview was not updated: ${message} Press Save all mappings to try again.` : message,
+      );
+    }
+    renderUnmapped();
+  }
+}
+
+function openMappingModal(row: PreviewTransaction): void {
+  const { preview } = state;
+  const { mapping } = row;
+  if (!preview || !mapping) return;
+
+  const affected = preview.transactions.filter((other) => other.mapping?.rule_id === mapping.rule_id).length;
+  const kind: Kind = mapping.income_category ? "income" : "expense";
+  $("mapping-modal-sub").textContent =
+    `Applies to ${plural(affected, "transaction")} in this import. Changes apply to future imports too.`;
+
+  const form = buildMappingForm({
+    vendor: mapping.vendor,
+    category: mapping.income_category || mapping.category,
+    categories: categoriesFor(kind),
+    tags: mapping.tags,
+    match: mapping.match,
+    submitLabel: "Save mapping",
+    onCancel: closeMappingModal,
+    onSubmit: async (values) => {
+      try {
+        applyPreview(
+          await api<Preview>("/api/mappings", {
+            method: "POST",
+            body: {
+              session_id: preview.session_id,
+              rule_id: mapping.rule_id,
+              expected_match: mapping.match,
+              vendor: values.vendor,
+              tags: values.tags,
+              [kind === "income" ? "income_category" : "category"]: values.category,
+            },
+          }),
+        );
+      } catch (error) {
+        if (!handledSignOut(error)) throw error;
+      }
+      closeMappingModal();
+      if (state.preview !== preview) showToast(`Mapping updated for ${values.vendor}. Preview updated.`);
+    },
+  });
+
+  $("modal-form-body").replaceChildren(form);
+  mappingModal.hidden = false;
+  document.body.classList.add("modal-open");
+  form.querySelector("input")?.focus();
+}
+
+function closeMappingModal(): void {
+  mappingModal.hidden = true;
+  $("modal-form-body").replaceChildren();
+  document.body.classList.remove("modal-open");
+}
+
+/* Transactions */
+
+function renderTransactions(): void {
+  const transactions = state.preview?.transactions ?? [];
+  const query = filterInput.value.trim().toLowerCase();
+  const visible = transactions.filter((row) =>
+    [row.raw_vendor, row.vendor, row.category, ...row.tags].join(" ").toLowerCase().includes(query)
+  );
+
+  $("txn-body").replaceChildren(...visible.map(transactionRow));
+  setMessage($("table-empty"), visible.length === 0 ? "No transactions match that filter." : "");
+}
+
+function transactionRow(row: PreviewTransaction): HTMLTableRowElement {
+  const { base_currency, refund_category } = state.preview!;
+  const excluded = state.excludedRows.has(row.row_index);
+  const name = row.vendor || row.raw_vendor;
+  const actions = el("td", "row-actions");
+
+  if (row.mapping) {
+    actions.append(
+      button("Edit", "ghost edit-mapping", () => openMappingModal(row), `Edit mapping for ${name}`),
+      button(excluded ? "Restore" : "Exclude", "ghost exclude-mapping", () => {
+        if (!state.excludedRows.delete(row.row_index)) state.excludedRows.add(row.row_index);
+        renderTransactions();
+        renderTotals();
+      }, `${excluded ? "Restore" : "Exclude"} ${name}`),
+    );
+  }
+
+  return el(
+    "tr",
+    excluded ? "is-excluded" : "",
+    el("td", "date", formatDate(row.date)),
+    el("td", "raw-vendor", row.raw_vendor),
+    el("td", "vendor", row.vendor || "—"),
+    el(
+      "td",
+      "",
+      row.category ? el("span", row.category === refund_category ? "pill is-refund" : "pill", row.category) : "—",
+    ),
+    el(
+      "td",
+      "",
+      el("div", "tags", ...(row.tags.length > 0 ? row.tags.map((tag) => el("span", "tag", tag)) : ["—"])),
+    ),
+    el(
+      "td",
+      `amount ${row.amount < 0 ? "is-refund" : "is-expense"}`,
+      formatAmount(row.amount, row.currency, base_currency),
+    ),
+    el("td", "", statusBadge(row, excluded)),
+    actions,
+  );
+}
+
+function statusBadge(row: PreviewTransaction, excluded: boolean): HTMLElement {
+  if (excluded) return el("span", "status-badge is-exclude", "Excluded");
+  if (state.preview!.created_rows.includes(row.row_index)) return el("span", "status-badge is-skip", "Saved");
+  if (row.status === "skip") return el("span", "status-badge is-skip", "Skip");
+  if (row.status === "ignore") return el("span", "status-badge is-ignore", "Ignore");
+
+  const refund = row.category === state.preview!.refund_category;
+  const label = refund ? "Create refund" : row.kind === "income" ? "Create income" : "Create";
+  return el("span", "status-badge is-create", label);
+}
+
+/* Import */
+
+async function approveImport(): Promise<void> {
+  const { preview } = state;
+  if (!preview) return;
+
+  let slowTimer: ReturnType<typeof setTimeout> | undefined;
+  const heard = () => {
+    $("import-slow").hidden = true;
+    clearTimeout(slowTimer);
+    slowTimer = setTimeout(() => ($("import-slow").hidden = false), SLOW_AFTER_MS);
+  };
+
+  showView("importing");
+  $("import-spinner").hidden = false;
+  $("importing-title").textContent = "Importing to Toshl";
+  $("import-status").textContent = "Validating transactions";
+  $("import-error").hidden = true;
+  $("import-error-actions").hidden = true;
+  importProgress.hidden = false;
+  importProgress.removeAttribute("value");
+  heard();
+
+  const { skipped: duplicates } = displayStats(preview);
+
+  try {
+    let summary: ImportSummary;
+
+    // One request covers up to 90 seconds of work. The server says when there
+    // is more to do.
+    do {
+      summary = await api<ImportSummary>("/api/import", {
+        method: "POST",
+        body: { session_id: preview.session_id, excluded_rows: [...state.excludedRows] },
+        onProgress: (progress) => {
+          heard();
+          if (progress.type === "step") {
+            $("import-status").textContent = progress.message;
+            return;
+          }
+          importProgress.max = Math.max(progress.total, 1);
+          importProgress.value = progress.created;
+          $("import-status").textContent = `${progress.created} of ${progress.total} created` +
+            (duplicates > 0 ? ` · ${plural(duplicates, "duplicate")} skipped` : "");
+        },
+      });
+    } while (!summary.done);
+
+    showSummary(summary);
+  } catch (error) {
+    if (!handledSignOut(error)) showImportError(error);
+  } finally {
+    clearTimeout(slowTimer);
+    $("import-slow").hidden = true;
+  }
+}
+
+function showImportError(error: unknown): void {
+  const lost = error instanceof ApiError && error.code === "connection_lost";
+  const hint = lost
+    ? " Some entries may already be saved. Retry checks Toshl first, so nothing is created twice."
+    : "";
+
+  $("import-spinner").hidden = true;
+  importProgress.hidden = true;
+  $("importing-title").textContent = "The import did not finish";
+  $("import-status").textContent = "";
+  setMessage($("import-error"), `${errorText(error)}${hint}`);
+  $("import-error-actions").hidden = false;
+}
+
+function showSummary(summary: ImportSummary): void {
+  $("stat-created").textContent = String(summary.created);
+  $("stat-skipped").textContent = String(summary.skipped);
+  $("stat-ignored").textContent = String(summary.ignored);
+  $("stat-excluded").textContent = String(summary.excluded);
+  $("success-sub").textContent = `${plural(summary.created, "transaction was", "transactions were")} written to Toshl.`;
+  state.preview = null;
+  state.excludedRows.clear();
+  showView("success");
+}
+
+async function startOver(): Promise<void> {
+  clearFiles();
+  await start();
+}
+
+/* Wiring */
+
+$("login-form").addEventListener("submit", (event) => submitLogin(event as SubmitEvent));
+$("loading-retry").addEventListener("click", start);
+$("settings-btn").addEventListener("click", openSettings);
+$("settings-back").addEventListener("click", () => showView(state.preview ? "preview" : "upload"));
+$("sign-out-btn").addEventListener("click", async () => {
+  await signOut();
+  location.reload();
+});
+setUpSettings(async () => {
+  showToast("Settings saved.");
+  state.preview = null;
+  await start();
+});
+
+dropzone.addEventListener("click", (event) => {
+  if (event.target !== fileInput) fileInput.click();
+});
+dropzone.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  event.preventDefault();
+  fileInput.click();
+});
+for (const name of ["dragenter", "dragover"]) {
+  dropzone.addEventListener(name, (event) => {
+    event.preventDefault();
+    dropzone.classList.add("is-dragging");
+  });
+}
+dropzone.addEventListener("dragleave", (event) => {
+  if (!dropzone.contains(event.relatedTarget as Node | null)) dropzone.classList.remove("is-dragging");
+});
+dropzone.addEventListener("drop", (event) => {
+  dropzone.classList.remove("is-dragging");
+  addFiles(event.dataTransfer?.files ?? []);
+});
+// A file dropped beside the target must not replace the page.
+window.addEventListener("dragover", (event) => event.preventDefault());
+window.addEventListener("drop", (event) => event.preventDefault());
+
+fileInput.addEventListener("change", () => addFiles(fileInput.files ?? []));
+$("clear-btn").addEventListener("click", clearFiles);
+parseBtn.addEventListener("click", submitPreview);
+$("resume-btn").addEventListener("click", resumeImport);
+$("back-btn").addEventListener("click", () => showView("upload"));
+$("cancel-btn").addEventListener("click", () => showView("upload"));
+filterInput.addEventListener("input", renderTransactions);
+cutDateInput.addEventListener("change", () => changeCutDate(cutDateInput.value || null));
+cutDateClear.addEventListener("click", () => changeCutDate(null));
+bulkSaveBtn.addEventListener("click", saveAllDrafts);
+approveBtn.addEventListener("click", approveImport);
+$("import-retry").addEventListener("click", approveImport);
+$("import-back").addEventListener("click", async () => {
+  showView("preview");
+  await refreshPreview({ reload: true });
+});
+$("again-btn").addEventListener("click", startOver);
+$("modal-close").addEventListener("click", closeMappingModal);
+mappingModal.querySelector("[data-close-modal]")!.addEventListener("click", closeMappingModal);
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !mappingModal.hidden) closeMappingModal();
+});
+
+renderFiles();
+start();

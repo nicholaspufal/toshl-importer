@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="Toshl Importer">
+  <rect width="64" height="64" rx="16" fill="#34d399"/>
+  <g transform="translate(4 4)" fill="none" stroke="#0f172a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M28 22v20"/>
+    <path d="M21 35l7 7 7-7"/>
+    <path d="M14 46v6a6 6 0 0 0 6 6h16a6 6 0 0 0 6-6v-6"/>
+  </g>
+</svg>
