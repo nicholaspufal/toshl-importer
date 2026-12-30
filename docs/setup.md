@@ -4,21 +4,51 @@ Everything here fits in the free tiers.
 
 ## 1. Create the services
 
-1. **Supabase:** create a project. Under Authentication, turn off new sign-ups, then add one user with your email and a
-   strong password.
-2. **Cloudflare:** create an API token that can edit Workers. An account you already use for something else is fine: this
-   app is its own Worker, named `toshl-importer`.
-3. **Toshl:** create an API token in the developer settings, and find the ID of the account to import into.
+### Supabase
+
+1. Create a project and keep the database password. Letters and numbers only are easiest, as symbols can break the
+   database address.
+2. Under **Authentication > Sign In / Providers**, turn off new sign-ups. Leave the email provider on.
+3. Under **Authentication > Users**, add one user with your email and a strong password, confirmed automatically. This is
+   your login for the app.
+
+You do not need to create tables or functions. The deploy does that.
+
+### Cloudflare
+
+An account you already use for something else is fine. This app is its own Worker, named `toshl-importer`, and the deploy
+creates it.
+
+1. Under **Workers & Pages**, note your account ID and your `workers.dev` subdomain.
+2. Under **My Profile > API Tokens**, create a custom token for your account with two permissions: **Workers Scripts:
+   Edit** and **Account Settings: Read**. It needs no zone.
+
+### Toshl
+
+Create an API token in the developer settings, and find the ID of the account to import into.
 
 ## 2. Fill in `.env.production`
 
 Copy `.env.example` to `.env.production`. Git ignores the copy.
 
-Create the encryption key with `openssl rand -base64 32`, and keep it in your password manager. Backups contain your
-Toshl token encrypted with it.
+| Value | Where to find it |
+|---|---|
+| `SUPABASE_PROJECT_REF` | In the dashboard address: `supabase.com/dashboard/project/<ref>` |
+| `SUPABASE_URL` | `https://<ref>.supabase.co` |
+| `SUPABASE_PUBLISHABLE_KEY` | **Project Settings > API Keys**. Starts with `sb_publishable_` |
+| `SUPABASE_DB_URL` | **Connect > Session pooler**, port 5432, with your database password filled in. Put it in single quotes |
+| `SUPABASE_ACCESS_TOKEN` | https://supabase.com/dashboard/account/tokens |
+| `SETTINGS_ENCRYPTION_KEY` | Run `openssl rand -base64 32` |
+| `OWNER_EMAIL` | The email of the user you added |
+| `CLOUDFLARE_ACCOUNT_ID` | **Workers & Pages** |
+| `CLOUDFLARE_API_TOKEN` | The token you created |
+| `APP_ORIGIN` | `https://toshl-importer.<your-subdomain>.workers.dev` |
 
-`APP_ORIGIN` is `https://toshl-importer.<your-subdomain>.workers.dev`, without a trailing slash. Cloudflare shows your
-subdomain under Workers.
+- Keep a copy of `SETTINGS_ENCRYPTION_KEY` in your password manager. Backups contain your Toshl token encrypted with it.
+- The Supabase and Cloudflare tokens are only used to deploy, so let them expire after 30 days or so. The app keeps
+  working without them.
+- If you rename your `workers.dev` subdomain later, update `APP_ORIGIN` and deploy again. The new address can take a
+  while to get its certificate.
 
 ## 3. Deploy
 
