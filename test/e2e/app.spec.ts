@@ -200,6 +200,7 @@ test.describe("signed in", () => {
 
     await expect(page.locator("#bulk-error")).toHaveText("No mappings were saved.");
     await expect(cafe.locator(".staged-error")).toHaveText("This one is wrong");
+    await expect(page.locator("#approve-note")).not.toContainText("out of date");
     await expect(cafe.locator(".staged-summary")).toBeVisible();
   });
 
@@ -357,7 +358,7 @@ test.describe("answers that fail or arrive late", () => {
     await page.request.put(api, { headers, data: { ...settings, toshl_account_id: "42" } });
 
     await approve(page);
-    await expect(page.locator("#import-error")).toContainText("nothing was imported");
+    await expect(page.locator("#import-error")).toContainText("Nothing was saved");
     await expect(page.getByRole("button", { name: "Retry" })).toBeHidden();
     await page.getByRole("button", { name: "Back to review" }).click();
     await expect(page.locator("#approve-btn")).toBeEnabled();
@@ -429,6 +430,38 @@ test.describe("answers that fail or arrive late", () => {
     await page.getByRole("button", { name: "Refresh preview" }).click();
     await expect(page.locator("#txn-body")).toContainText("Better Grocer");
     await expect(page.locator("#approve-btn")).toBeEnabled();
+  });
+
+  test("a finished import whose answer was lost still shows its result", async ({ page }) => {
+    await review(page, "amex.csv");
+    await page.route(/\/api\/import$/, async (route) => {
+      await route.fetch();
+      await route.abort();
+    });
+    await approve(page);
+    await page.getByRole("button", { name: "Back to review" }).click();
+    await expect(complete(page)).toBeVisible();
+    await expect(page.locator("#stat-created")).toHaveText("6");
+  });
+
+  test("losing the session during an upload returns to that upload", async ({ page }) => {
+    await review(page, "two-purchases.csv");
+    await page.getByRole("button", { name: "Back to upload" }).click();
+    await page.getByRole("button", { name: "Clear", exact: true }).click();
+    await page.locator("#file-input").setInputFiles(fixture("amex.csv"));
+    await page.route(/\/api\/preview$/, (route) => route.fulfill({ status: 401, json: {} }));
+    await page.getByRole("button", { name: "Review statements" }).click();
+    await expect(page.locator("#view-login")).toBeVisible();
+
+    await page.unroute(/\/api\/preview$/);
+    await page.getByLabel("Email").fill("dev@example.com");
+    await page.getByLabel("Password").fill("local");
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.locator("#view-upload")).toBeVisible();
+    await expect(page.locator("#file-list")).toContainText("amex.csv");
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.locator("#settings-back").click();
+    await expect(page.locator("#view-upload")).toBeVisible();
   });
 
   test("losing the session while saving settings asks to sign in", async ({ page }) => {

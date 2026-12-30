@@ -41,6 +41,8 @@ const state = {
   // Goes up with every upload, so that late answers for an older one are
   // recognised.
   generation: 0,
+  // Where to continue after signing in again, or after closing the settings.
+  returnTo: null as View | null,
   // Mappings waiting in this browser, by normalized vendor.
   drafts: new Map<string, MappingValues>(),
   editing: new Set<string>(),
@@ -85,9 +87,21 @@ function showToast(message: string): void {
   toastTimer = setTimeout(() => setMessage($("toast"), ""), 4000);
 }
 
-// Returns true when the failure was a lost sign-in, which takes over the page.
-function handledSignOut(error: unknown): boolean {
+function currentView(): View {
+  return document.querySelector(".view.is-active")!.id.replace("view-", "") as View;
+}
+
+// Returns true when the error takes over the page: a lost sign-in, or an import
+// that turns out to have finished.
+function tookOver(error: unknown): boolean {
+  if (error instanceof ApiError && error.code === "import_finished") {
+    showSummary(error.details as ImportSummary);
+    return true;
+  }
   if (!(error instanceof SignedOutError)) return false;
+
+  const view = currentView();
+  if (view !== "login" && view !== "loading") state.returnTo = view === "importing" ? "preview" : view;
   setMessage($("login-error"), error.message);
   showView("login");
   return true;
@@ -118,7 +132,7 @@ async function start(): Promise<void> {
     if (state.config!.missing_settings.length > 0) await openSettings();
     else showView("upload");
   } catch (error) {
-    if (!handledSignOut(error)) failStart(error);
+    if (!tookOver(error)) failStart(error);
   }
 }
 
@@ -147,9 +161,11 @@ async function openSettings(): Promise<void> {
   try {
     await loadSettings(state.config?.missing_settings ?? []);
     $("settings-back").hidden = (state.config?.missing_settings.length ?? 0) > 0;
+    const view = currentView();
+    state.returnTo = view === "preview" && state.preview ? "preview" : "upload";
     showView("settings");
   } catch (error) {
-    if (!handledSignOut(error)) showToast((error as Error).message);
+    if (!tookOver(error)) showToast((error as Error).message);
   }
 }
 
@@ -164,10 +180,13 @@ async function submitLogin(event: SubmitEvent): Promise<void> {
   try {
     await signIn($<HTMLInputElement>("login-email").value.trim(), password.value);
     password.value = "";
-    // Signing in again after a lost session continues the open review.
-    if (state.preview) {
+    // Signing in again after a lost session continues where it was lost.
+    const { returnTo } = state;
+    state.returnTo = null;
+    if (returnTo && returnTo !== "success") {
       await loadConfig();
-      showView("preview");
+      renderUnmapped();
+      showView(returnTo);
     } else {
       await start();
     }
@@ -291,7 +310,8 @@ async function openPreview(
     state.stale = true;
     state.saving.clear();
     setRefreshing(false);
-    if (!handledSignOut(error)) setMessage(uploadError, errorText(error));
+    renderUnmapped();
+    if (!tookOver(error)) setMessage(uploadError, errorText(error));
   } finally {
     parseBtn.textContent = "Review statements";
     resumeBtn.disabled = false;
@@ -533,7 +553,7 @@ async function refreshPreview(body: { cut_date?: string | null; reload?: boolean
     // The server may have saved the change before it failed.
     state.stale = true;
     renderCutDate(state.preview);
-    if (!handledSignOut(error)) showToast((error as Error).message);
+    if (!tookOver(error)) showToast((error as Error).message);
     return false;
   } finally {
     if (generation === state.generation) setRefreshing(false);
@@ -723,6 +743,12 @@ function rememberTags(tags: string[]): void {
   $("tag-suggestions").append(...added.map((tag) => new Option(tag, tag)));
 }
 
+// The server rejected the mapping itself. After any other failure it may have
+// been saved.
+function changedNothing(error: unknown): boolean {
+  return error instanceof ApiError && ["invalid_mapping", "duplicate_match"].includes(error.code);
+}
+
 // Only the drafts in this batch are locked. Other cards stay editable, and
 // anything staged meanwhile waits for the next save.
 async function saveAllDrafts(): Promise<void> {
@@ -757,13 +783,13 @@ async function saveAllDrafts(): Promise<void> {
   } catch (error) {
     if (generation !== state.generation) return;
     state.saving.clear();
-    state.stale = true;
+    if (!changedNothing(error)) state.stale = true;
 
     if (error instanceof ApiError && !saved && Array.isArray(error.details)) {
       const vendors = new Map(batch.map(([key, draft]) => [draft.match, key]));
       error.details.forEach(({ match, message }) => state.draftErrors.set(vendors.get(match) ?? match, message));
     }
-    if (!handledSignOut(error)) {
+    if (!tookOver(error)) {
       const { message } = error as Error;
       setMessage(
         $("bulk-error"),
@@ -808,12 +834,11 @@ function openMappingModal(row: PreviewTransaction): void {
         });
         if (generation === state.generation) applyPreview(updated);
       } catch (error) {
-        // Only a rejected mapping is sure to have changed nothing.
-        if (!(error instanceof ApiError && error.code === "invalid_mapping")) {
+        if (!changedNothing(error)) {
           state.stale = true;
           updateReviewState();
         }
-        if (!handledSignOut(error)) throw error;
+        if (!tookOver(error)) throw error;
       }
       closeMappingModal();
       if (state.preview !== preview) showToast(`Mapping updated for ${values.vendor}. Preview updated.`);
@@ -953,7 +978,7 @@ async function approveImport(): Promise<void> {
 
     showSummary(summary);
   } catch (error) {
-    if (!handledSignOut(error)) showImportError(error);
+    if (!tookOver(error)) showImportError(error);
   } finally {
     clearTimeout(slowTimer);
     $("import-slow").hidden = true;
@@ -996,7 +1021,10 @@ async function startOver(): Promise<void> {
 $("login-form").addEventListener("submit", (event) => submitLogin(event as SubmitEvent));
 $("loading-retry").addEventListener("click", start);
 $("settings-btn").addEventListener("click", openSettings);
-$("settings-back").addEventListener("click", () => showView(state.preview ? "preview" : "upload"));
+$("settings-back").addEventListener("click", () => {
+  showView(state.returnTo === "preview" ? "preview" : "upload");
+  state.returnTo = null;
+});
 $("sign-out-btn").addEventListener("click", async () => {
   await signOut();
   location.reload();
@@ -1005,7 +1033,7 @@ setUpSettings(async () => {
   showToast("Settings saved.");
   state.preview = null;
   await start();
-}, handledSignOut);
+}, tookOver);
 
 dropzone.addEventListener("click", (event) => {
   if (event.target !== fileInput) fileInput.click();
