@@ -16,6 +16,7 @@
     "check": "yarn -s typecheck && yarn -s test && yarn -s test:e2e",
     "config:import": "node scripts/config_import.ts",
     "config:export": "node scripts/config_export.ts",
+    "db:check": "node scripts/db_check.ts",
     "db:dump": "node scripts/db_dump.ts",
     "db:restore:local": "node scripts/db_restore_local.ts",
     "toshl:setup": "node scripts/setup_toshl.ts",

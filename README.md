@@ -43,6 +43,7 @@ Follow the [setup guide](docs/setup.md).
 | `yarn deploy` | Deploy the database, API and web app |
 | `yarn config:import <file>` | Replace settings and mappings with a config file |
 | `yarn config:export <file>` | Save settings and mappings as a config file |
+| `yarn db:check` | Check the hosted database, changing nothing |
 | `yarn db:dump` | Back up the hosted settings and mappings |
 | `yarn db:restore:local <file>` | Load that backup into the local database |
 | `yarn toshl:setup` | Create the refund category in Toshl |

@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
+import { checkDatabase, describeDatabase } from "../../scripts/lib/check_database.ts";
 import { type Dump, dumpTables, restoreTables } from "../../scripts/lib/dump.ts";
 import { LOCAL_USER, startPostgres } from "../../scripts/lib/local_database.ts";
 import { isUniqueViolation } from "../../supabase/functions/_shared/db/database.ts";
@@ -78,4 +79,26 @@ test("row-level security and error codes", async () => {
       query("insert into public.settings (user_id) values ($1), ($1)", [LOCAL_USER.id])),
     isUniqueViolation,
   );
+});
+
+test("the hosted database check passes here and changes nothing", async () => {
+  const count = () => db.asAdmin((query) => query("select 1 from public.import_sessions"));
+  const before = (await count()).length;
+
+  assert.equal((await describeDatabase(db)).migrated, true);
+  const checks = await checkDatabase(db, LOCAL_USER.id);
+  assert.deepEqual(checks.filter(({ passed }) => !passed), []);
+  assert.equal(checks.length, 5);
+  assert.equal((await count()).length, before);
+});
+
+test("the hosted database check notices missing protection", async () => {
+  await pg.exec("alter table public.vendor_rules disable row level security; drop index public.one_import_at_a_time;");
+  const failed = (await checkDatabase(db, LOCAL_USER.id)).filter(({ passed }) => !passed);
+
+  assert.deepEqual(failed.map(({ name }) => name), [
+    "every table has row-level security",
+    "another account sees none of your rows",
+    "two imports cannot run at once",
+  ]);
 });

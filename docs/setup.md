@@ -29,6 +29,13 @@ yarn deploy
 
 Run it again after any change.
 
+Then check the hosted database: that the tables exist, that access is limited to you, and that two imports cannot run at
+once. Everything it writes is rolled back. You can also run it before the first deploy to test the connection.
+
+```bash
+yarn db:check
+```
+
 ## 4. Add your settings
 
 Either sign in and fill in the settings screen, or load a config file:
