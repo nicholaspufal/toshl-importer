@@ -36,7 +36,7 @@ Paths below are relative to `supabase/functions/_shared/`. See `docs/architectur
 - Mappings are data. They live in the database, and move in and out with `yarn config:export` and `yarn config:import`.
   Never put a real one in the code, the example config or a fixture.
 - Rules match the normalized vendor (`toshl_importer/vendor_normalizer.ts`: uppercase, punctuation to spaces, runs of
-  four or more digits removed). Write patterns against that form. The first matching rule wins.
+  four or more digits removed; letters of other alphabets stay). Write patterns against that form. The first matching rule wins.
 - Anchor a new pattern (`^NAME$`) unless it is meant to cover several vendors. An unanchored one also matches longer names.
 - A rule may have an expense category, an income category, or both. Without an income category, money in is a refund.
 - The first tag is the vendor tag. The tags after it are type or reporting tags, such as `market`, `coffee` or `taxi`.
@@ -79,7 +79,8 @@ Paths below are relative to `supabase/functions/_shared/`. See `docs/architectur
 - Test it where the user would meet it. A bug in the page needs a browser test, even when the cause is in the API.
 - Then look for its siblings: the same mistake elsewhere, the other ways to reach it, and what happens when each step
   fails, answers late, or runs twice. Add tests for the gaps you find.
-- A bug that affects what is written to Toshl also needs a test that counts the entries afterwards.
+- A bug that affects what is written to Toshl also needs a test that counts the entries afterwards. If it came from a
+  combination of events, make sure `test/web/import_failures.test.ts` can produce that combination.
 - In the summary or pull request, name the test that covers each fix. Say so plainly if something could not be tested.
 
 ## Tests
