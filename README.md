@@ -16,6 +16,37 @@ person, on the free tiers of Supabase and Cloudflare.
 - Shows exactly what will be created before anything is sent to Toshl.
 - Can be run again safely: entries that already exist are skipped, and an interrupted import resumes where it stopped.
 
+## How it works
+
+```mermaid
+flowchart LR
+    browser["Your browser"]
+
+    subgraph cloudflare["Cloudflare"]
+        worker["Worker<br/>web app files + cron"]
+    end
+
+    subgraph supabase["Supabase"]
+        auth["Auth<br/>your login"]
+        api["Edge Function: api<br/>parses, maps, imports"]
+        db[("Postgres<br/>settings, mappings,<br/>import sessions")]
+    end
+
+    toshl["Toshl API"]
+
+    browser -->|"1. loads the app"| worker
+    browser -->|"2. signs in"| auth
+    browser -->|"3. sends statements,<br/>approves the import"| api
+    api -->|"checks who is asking"| auth
+    api <-->|"reads and saves"| db
+    api <-->|"finds duplicates,<br/>creates entries"| toshl
+    worker -.->|"every other day:<br/>keeps the project awake"| api
+```
+
+- **Cloudflare** serves the web app and runs one small scheduled job. Your statements never pass through it.
+- **Supabase** does everything else: sign-in, the database, and the function that reads statements and talks to Toshl.
+- **Toshl** is only written to after you approve an import.
+
 ## Try it locally
 
 You need Node 24 and Yarn. Docker is not needed.
