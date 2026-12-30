@@ -40,6 +40,7 @@ Follow the [setup guide](docs/setup.md).
 |---|---|
 | `yarn dev`, `yarn dev:real` | Run locally with a fake or the real Toshl |
 | `yarn check` | Typecheck, then run all tests |
+| `yarn fixtures:update` | Regenerate the expected test outputs |
 | `yarn deploy` | Deploy the database, API and web app |
 | `yarn config:import <file>` | Replace settings and mappings with a config file |
 | `yarn config:export <file>` | Save settings and mappings as a config file |
@@ -52,5 +53,6 @@ Follow the [setup guide](docs/setup.md).
 
 ## More
 
+- [Using the app](docs/usage.md)
 - [Architecture](docs/architecture.md), including how to add a bank
 - [Setup guide](docs/setup.md)
