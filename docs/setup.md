@@ -81,16 +81,25 @@ creates it.
 
 ## Backups
 
-The free tier has no backups, so run `yarn db:dump` now and then. It saves settings and mappings to `backups/`, which
-Git ignores. To use real data locally:
+The free tier has no backups, so make one now and then:
 
 ```bash
+yarn config:export backups/config-<date>.json --production
+```
+
+This file can be imported into any project with `yarn config:import <file> --production`. It leaves out the Toshl token
+unless you add `--with-token`, and then the token is readable, so store it safely. Git ignores `backups/`.
+
+To use real data locally, take a dump and restore it. Its token stays encrypted. A dump can only be restored locally:
+
+```bash
+yarn db:dump
 yarn db:restore:local backups/production-<date>.json
 ```
 
 To use the saved Toshl token locally too, put production's `SETTINGS_ENCRYPTION_KEY` in `.env.local`.
 
-To rebuild a lost project, deploy again and import a file made with `yarn config:export <file> --production`.
+To rebuild a lost project, deploy again and import your last config file.
 
 ## Inactive projects
 

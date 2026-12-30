@@ -37,13 +37,15 @@ Paths below are relative to `supabase/functions/_shared/`. See `docs/architectur
   Never put a real one in the code, the example config or a fixture.
 - Rules match the normalized vendor (`toshl_importer/vendor_normalizer.ts`: uppercase, punctuation to spaces, runs of
   four or more digits removed). Write patterns against that form. The first matching rule wins.
+- Anchor a new pattern (`^NAME$`) unless it is meant to cover several vendors. An unanchored one also matches longer names.
+- A rule may have an expense category, an income category, or both. Without an income category, money in is a refund.
 - The first tag is the vendor tag. The tags after it are type or reporting tags, such as `market`, `coffee` or `taxi`.
 - New tags are lowercase. Existing tags keep their casing.
 - Keep shared reporting tags consistent across categories, for example `market` on every shop that sells groceries.
 - Owner tags are only added to income, never to expenses. A salary rule should carry the owner's tag and nothing else.
 - A refund from an expense vendor uses the refund category and the vendor tag, not the type tags. It may also get the
   owner tag.
-- Duplicate detection compares vendor tag, amount and date, and counts matches. Owner tags do not take part. Identical
+- Duplicate detection compares vendor tag, amount, currency and date, and counts matches. Owner tags do not take part. Identical
   lines beyond the existing count are created. Changing a rule's first tag makes older entries look new.
 
 ## Source adapters
