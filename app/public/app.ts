@@ -41,8 +41,10 @@ const state = {
   // Goes up with every upload, so that late answers for an older one are
   // recognised.
   generation: 0,
-  // Where to continue after signing in again, or after closing the settings.
+  // Where to continue after signing in again.
   returnTo: null as View | null,
+  // Whether closing the settings goes back to an open review.
+  settingsFromReview: false,
   // Mappings waiting in this browser, by normalized vendor.
   drafts: new Map<string, MappingValues>(),
   editing: new Set<string>(),
@@ -74,7 +76,7 @@ function showView(name: View): void {
     view.classList.toggle("is-active", view.id === `view-${name}`);
   });
   const signedIn = name !== "login" && name !== "loading";
-  $("settings-btn").hidden = !signedIn || name === "importing";
+  $("settings-btn").hidden = !signedIn || name === "importing" || name === "settings";
   $("sign-out-btn").hidden = !signedIn || name === "importing";
   window.scrollTo({ top: 0, behavior: "instant" });
 }
@@ -161,8 +163,7 @@ async function openSettings(): Promise<void> {
   try {
     await loadSettings(state.config?.missing_settings ?? []);
     $("settings-back").hidden = (state.config?.missing_settings.length ?? 0) > 0;
-    const view = currentView();
-    state.returnTo = view === "preview" && state.preview ? "preview" : "upload";
+    if (currentView() !== "settings") state.settingsFromReview = currentView() === "preview";
     showView("settings");
   } catch (error) {
     if (!tookOver(error)) showToast((error as Error).message);
@@ -183,7 +184,7 @@ async function submitLogin(event: SubmitEvent): Promise<void> {
     // Signing in again after a lost session continues where it was lost.
     const { returnTo } = state;
     state.returnTo = null;
-    if (returnTo && returnTo !== "success") {
+    if (returnTo && returnTo !== "success" && (returnTo !== "preview" || state.preview)) {
       await loadConfig();
       renderUnmapped();
       showView(returnTo);
@@ -839,6 +840,8 @@ function openMappingModal(row: PreviewTransaction): void {
           updateReviewState();
         }
         if (!tookOver(error)) throw error;
+        closeMappingModal();
+        return;
       }
       closeMappingModal();
       if (state.preview !== preview) showToast(`Mapping updated for ${values.vendor}. Preview updated.`);
@@ -1022,8 +1025,7 @@ $("login-form").addEventListener("submit", (event) => submitLogin(event as Submi
 $("loading-retry").addEventListener("click", start);
 $("settings-btn").addEventListener("click", openSettings);
 $("settings-back").addEventListener("click", () => {
-  showView(state.returnTo === "preview" ? "preview" : "upload");
-  state.returnTo = null;
+  showView(state.settingsFromReview && state.preview ? "preview" : "upload");
 });
 $("sign-out-btn").addEventListener("click", async () => {
   await signOut();

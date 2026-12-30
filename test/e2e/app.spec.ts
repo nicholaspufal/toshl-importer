@@ -464,6 +464,50 @@ test.describe("answers that fail or arrive late", () => {
     await expect(page.locator("#view-upload")).toBeVisible();
   });
 
+  test("a review survives a visit to settings, also when the session is lost there", async ({ page }) => {
+    await review(page, "unmapped-progress.json");
+    await card(page, "SAMPLE PROGRESS CAFE").getByRole("button", { name: "Stage mapping" }).click();
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.locator("#settings-btn")).toBeHidden();
+
+    await page.route(/\/api\/settings$/, (route) => route.fulfill({ status: 401, json: {} }));
+    await page.getByRole("button", { name: "Save settings" }).click();
+    await page.unroute(/\/api\/settings$/);
+    await page.getByLabel("Email").fill("dev@example.com");
+    await page.getByLabel("Password").fill("local");
+    await page.getByRole("button", { name: "Sign in" }).click();
+
+    await page.locator("#settings-back").click();
+    await expect(page.locator(".staged-summary")).toBeVisible();
+  });
+
+  test("losing the session right after saving settings does not open an empty review", async ({ page }) => {
+    await review(page, "amex.csv");
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.route(/\/api\/config$/, (route) => route.fulfill({ status: 401, json: {} }));
+    await page.getByRole("button", { name: "Save settings" }).click();
+    await expect(page.locator("#view-login")).toBeVisible();
+    await page.unroute(/\/api\/config$/);
+    await page.getByLabel("Email").fill("dev@example.com");
+    await page.getByLabel("Password").fill("local");
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.locator("#view-preview")).toBeHidden();
+    await expect(page.locator("#settings-btn")).toBeVisible();
+    await expect(page.locator("#view-upload")).toBeVisible();
+  });
+
+  test("a mapping edit on an import that finished elsewhere does not claim to be saved", async ({ page }) => {
+    await review(page, "amex.csv");
+    const details = { done: true, created: 6, skipped: 0, ignored: 0, excluded: 0 };
+    await page.route(/\/api\/mappings$/, (route) =>
+      route.fulfill({ status: 409, json: { error: "import_finished", message: "Finished", details } }));
+    await page.getByRole("button", { name: "Edit mapping for Test Grocer" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Save mapping" }).click();
+    await expect(complete(page)).toBeVisible();
+    await expect(page.getByRole("dialog")).toBeHidden();
+    await expect(page.locator("#toast")).not.toContainText("Mapping updated");
+  });
+
   test("losing the session while saving settings asks to sign in", async ({ page }) => {
     await page.getByRole("button", { name: "Settings" }).click();
     await page.route(/\/api\/settings$/, (route) => route.fulfill({ status: 401, json: {} }));
