@@ -72,6 +72,16 @@ Paths below are relative to `supabase/functions/_shared/`. See `docs/architectur
 - An entry in the base currency is sent with rate 1. A foreign entry is sent with its currency code only, and Toshl
   applies the rate of that date.
 
+## Every bug gets a test
+
+- Reproduce a bug with a failing test before fixing it. If the fix came first, run the new test against the old code and
+  confirm that it fails there.
+- Test it where the user would meet it. A bug in the page needs a browser test, even when the cause is in the API.
+- Then look for its siblings: the same mistake elsewhere, the other ways to reach it, and what happens when each step
+  fails, answers late, or runs twice. Add tests for the gaps you find.
+- A bug that affects what is written to Toshl also needs a test that counts the entries afterwards.
+- In the summary or pull request, name the test that covers each fix. Say so plainly if something could not be tested.
+
 ## Tests
 
 - Test through public boundaries: adapters, the importer, the API, the browser. Do not test private methods.
