@@ -187,3 +187,37 @@ test("a failed write reports what was saved and is not repeated", async () => {
   assert.equal(saved.length, client.created.length);
   assert.equal(client.calls.filter((call) => call === "createEntry").length, 4);
 });
+
+test("the same amount in another currency is not a duplicate", async () => {
+  const usd = [{ vendor: "PET SHOP", amount: 10, date: "2026-10-01", currency: "USD" }];
+  const existing = (currency?: { code: string }) =>
+    clientWith([entry({ amount: -10, date: "2026-10-01", tags: ["Pet Shop"], currency })], ["Pet Shop"]);
+  const outcome = async (client: FakeToshlClient) => (await buildImporter(client).run({ transactions: usd })).outcomes;
+
+  assert.deepEqual(await outcome(existing({ code: "CAD" })), ["create"]);
+  assert.deepEqual(await outcome(existing({ code: "USD" })), ["skip"]);
+  assert.deepEqual(await outcome(existing()), ["skip"]);
+});
+
+test("creating tags respects the time budget and rate limits", async () => {
+  let refusals = 1;
+  class LimitedClient extends FakeToshlClient {
+    override createTag(name: string, type: EntryType) {
+      if (refusals-- > 0) throw new ToshlApiError("slow down", 429, 3);
+      return super.createTag(name, type);
+    }
+  }
+  const client = new LimitedClient({ categories: categories() });
+  const { run, sleeps } = buildImporter(client);
+
+  const stopped = await run({ transactions: INPUT, shouldStop: () => client.createdTags.length > 1 });
+  assert.deepEqual([stopped.done, client.created.length, sleeps], [false, 0, [3000]]);
+  assert.ok(client.createdTags.length < 5);
+  assert.equal((await buildImporter(client).run({ transactions: INPUT })).created.length, 9);
+});
+
+test("losing the import slot stops the writes", async () => {
+  const { client, run } = buildImporter();
+  await assert.rejects(run({ transactions: INPUT, beforeWrite: () => Promise.reject(new Error("taken over")) }), /taken over/);
+  assert.deepEqual(client.created, []);
+});

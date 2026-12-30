@@ -16,6 +16,8 @@ import type { VendorMapper } from "./vendor_mapper.ts";
 
 const CONCURRENCY = 4;
 const MAX_RATE_LIMIT_RETRIES = 4;
+// An existing entry without a currency matches a transaction in any currency.
+const ANY_CURRENCY = "*";
 
 export type Outcome = "create" | "skip" | "ignore";
 
@@ -44,6 +46,22 @@ export class MissingCategoriesError extends Error {
   }
 }
 
+export interface IncompleteMapping {
+  rule_id: string;
+  vendor: string;
+  type: EntryType;
+}
+
+// A rule has no category for the direction the money went.
+export class IncompleteMappingsError extends Error {
+  readonly mappings: IncompleteMapping[];
+
+  constructor(mappings: IncompleteMapping[]) {
+    super(`Mappings without a category: ${mappings.map(({ vendor, type }) => `${vendor} (${type})`).join(", ")}`);
+    this.mappings = mappings;
+  }
+}
+
 export interface ImportProgress {
   created: number;
   total: number;
@@ -54,6 +72,12 @@ export interface ImportOptions {
   dryRun?: boolean;
   // Positions already written by an earlier pass of the same import.
   alreadyCreated?: ReadonlySet<number>;
+  // Positions the user left out. They still take part in duplicate matching, so
+  // leaving out one of two identical rows does not change what happens to the
+  // other.
+  excluded?: ReadonlySet<number>;
+  // Awaited before each group of writes. Throwing stops the import.
+  beforeWrite?: () => Promise<void>;
   // Awaited after each group of writes, before the next group starts.
   onCreated?: (positions: number[]) => Promise<void>;
   onProgress?: (progress: ImportProgress) => void;
@@ -104,7 +128,12 @@ export class Importer {
 
   // Nothing is written unless every vendor is mapped and every category exists.
   async import(options: ImportOptions): Promise<ImportResult> {
-    const { transactions, dryRun = false, alreadyCreated = new Set<number>() } = options;
+    const {
+      transactions,
+      dryRun = false,
+      alreadyCreated = new Set<number>(),
+      excluded = new Set<number>(),
+    } = options;
     if (transactions.length === 0) throw new Error("No transactions to import");
 
     const entries = await this.#preflight(transactions);
@@ -140,12 +169,13 @@ export class Importer {
 
       if (duplicate || alreadyCreated.has(entry.position)) {
         result.outcomes[entry.position] = "skip";
-      } else {
+      } else if (!excluded.has(entry.position)) {
         pending.push({ entry, probe });
       }
     }
 
     transactions.forEach((transaction, position) => {
+      if (excluded.has(position)) return;
       if (result.outcomes[position] === "ignore") result.ignored.push(transaction);
       if (result.outcomes[position] === "skip") result.skipped.push(transaction);
     });
@@ -159,17 +189,39 @@ export class Importer {
     // same tag.
     const writes: { position: number; payload: EntryPayload }[] = [];
     for (const { entry } of pending) {
-      writes.push({ position: entry.position, payload: await this.#payload(entry, true) });
+      if (options.shouldStop?.()) {
+        result.done = false;
+        return result;
+      }
+      writes.push({
+        position: entry.position,
+        payload: await this.#withBackoff(() => this.#payload(entry, true)),
+      });
     }
 
     await this.#write(writes, result, options);
     return result;
   }
 
+  async #withBackoff<T>(work: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await work();
+      } catch (error) {
+        if (!isRateLimit(error) || attempt > MAX_RATE_LIMIT_RETRIES) throw error;
+        await this.#pause(error, attempt);
+      }
+    }
+  }
+
+  #pause(error: ToshlApiError, attempt: number): Promise<void> {
+    return this.#sleep(Math.min(error.retryAfter ?? 2 ** attempt, 20) * 1000);
+  }
+
   async #write(
     writes: { position: number; payload: EntryPayload }[],
     result: ImportResult,
-    { onCreated, onProgress, shouldStop = () => false }: ImportOptions,
+    { beforeWrite, onCreated, onProgress, shouldStop = () => false }: ImportOptions,
   ): Promise<void> {
     let concurrency = CONCURRENCY;
     let rateLimited = 0;
@@ -183,6 +235,7 @@ export class Importer {
         return;
       }
 
+      await beforeWrite?.();
       const group = queue.slice(0, concurrency);
       const settled = await Promise.allSettled(
         group.map(({ payload }) => this.#client.createEntry({ ...payload, desc: "" })),
@@ -209,8 +262,7 @@ export class Importer {
         rateLimited += 1;
         if (rateLimited > MAX_RATE_LIMIT_RETRIES) throw errors[0];
         concurrency = 1;
-        const suggested = (errors[0] as ToshlApiError).retryAfter;
-        await this.#sleep(Math.min(suggested ?? 2 ** rateLimited, 20) * 1000);
+        await this.#pause(errors[0], rateLimited);
       } else {
         rateLimited = 0;
       }
@@ -238,14 +290,21 @@ export class Importer {
 
   async #validateCategories(entries: Entry[]): Promise<void> {
     const required = new Map<string, { name: string; type: EntryType }>();
+    const incomplete = new Map<string, IncompleteMapping>();
 
     for (const { transaction, mapping } of entries) {
       if (mapping.ignore) continue;
       const { category: name, type } = translate(transaction, mapping, this.#settings);
-      // An income-only rule can match an expense, and the other way round.
-      const label = name || `none set on the "${mapping.vendor}" mapping`;
-      required.set(`${type}|${label}`, { name: label, type });
+
+      if (name) {
+        required.set(`${type}|${name}`, { name, type });
+      } else {
+        const rule_id = mapping.rule!.id;
+        incomplete.set(`${type}|${rule_id}`, { rule_id, vendor: mapping.vendor, type });
+      }
     }
+
+    if (incomplete.size > 0) throw new IncompleteMappingsError([...incomplete.values()]);
 
     const missing: { name: string; type: EntryType }[] = [];
     for (const category of required.values()) {
@@ -283,14 +342,16 @@ export class Importer {
       const account = String(entry.account ?? "");
       if (account && account !== this.#settings.toshl_account_id) continue;
 
+      const currency = strip(entry.currency?.code).toUpperCase() || ANY_CURRENCY;
+
       if (entry.tags?.length) {
-        entry.tags.forEach((tag) => add(tagKey(tag, entry.amount, entry.date)));
+        entry.tags.forEach((tag) => add(tagKey(tag, entry.amount, entry.date, currency)));
         continue;
       }
 
       // Entries made before tags were used are recognised by description.
       const vendor = [entry.desc, entry.description, entry.merchant?.name].find((value) => strip(value));
-      if (vendor) add(vendorKey(vendor, entry.amount, entry.date));
+      if (vendor) add(vendorKey(vendor, entry.amount, entry.date, currency));
     }
 
     return counts;
@@ -329,7 +390,8 @@ export function entryCurrency(transaction: Transaction, settings: Settings): str
   return strip(transaction.currency).toUpperCase() || settings.base_currency;
 }
 
-// Banks and Toshl can disagree by a day or two on the posting date.
+// Matching needs the exact date. The margin only guards against Toshl treating
+// the ends of the range differently.
 export function dateRange(transactions: Transaction[]): { from: string; to: string } {
   const dates = transactions.map((transaction) => parseIsoDate(transaction.date)!).sort();
   return { from: addDays(dates[0], -2), to: addDays(dates.at(-1)!, 2) };
@@ -351,19 +413,22 @@ function groupUnmapped(entries: Entry[]): UnmappedVendor[] {
 // Only the vendor tag counts. A shared reporting tag such as "market" must not
 // make two different shops look like the same purchase.
 function entryKeys(payload: EntryPayload, { mapping }: Entry): string[] {
-  const keys = [vendorKey(mapping.vendor, payload.amount, payload.date)];
-  if (payload.tags[0]) keys.unshift(tagKey(payload.tags[0], payload.amount, payload.date));
-  return keys;
+  const { amount, date, tags: [tag] } = payload;
+
+  return [payload.currency.code, ANY_CURRENCY].flatMap((currency) => [
+    ...(tag ? [tagKey(tag, amount, date, currency)] : []),
+    vendorKey(mapping.vendor, amount, date, currency),
+  ]);
 }
 
-function tagKey(tag: string, amount: number, date: string): string {
-  return ["tag", tag, amountKey(amount), date].join("|");
+function tagKey(tag: string, amount: number, date: string, currency: string): string {
+  return ["tag", tag, amountKey(amount), currency, date].join("|");
 }
 
-function vendorKey(vendor: string, amount: number, date: string): string {
-  return ["vendor", strip(vendor.toLowerCase()), amountKey(amount), date].join("|");
+function vendorKey(vendor: string, amount: number, date: string, currency: string): string {
+  return ["vendor", strip(vendor.toLowerCase()), amountKey(amount), currency, date].join("|");
 }
 
-function isRateLimit(error: unknown): boolean {
+function isRateLimit(error: unknown): error is ToshlApiError {
   return error instanceof ToshlApiError && error.status === 429;
 }

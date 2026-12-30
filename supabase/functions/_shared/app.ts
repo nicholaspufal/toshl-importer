@@ -99,7 +99,7 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
     ["POST", /^\/api\/import$/, async ({ request, workflow }) => {
       const body = await readJson(request);
       const id = sessionId(body);
-      return respond(request, (emit) => workflow(emit).import(id, body.excluded_rows));
+      return respond(request, (emit) => workflow(emit).import(id, body.excluded_rows, body.fingerprint));
     }],
   ];
 

@@ -82,6 +82,7 @@ export interface ToshlEntry {
   merchant?: { name?: string } | null;
   tags?: string[];
   account?: string;
+  currency?: { code?: string } | null;
 }
 
 export interface EntryPayload {

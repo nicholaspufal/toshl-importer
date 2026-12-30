@@ -3,6 +3,8 @@ import { beforeEach, describe, test } from "node:test";
 import { AppError } from "../../supabase/functions/_shared/services/errors.ts";
 import type { Preview } from "../../supabase/functions/_shared/services/import_workflow.ts";
 import { FakeToshlClient } from "../../supabase/functions/_shared/dev/fake_toshl_client.ts";
+import type { EntryPayload } from "../../supabase/functions/_shared/toshl_importer/models.ts";
+import { ToshlApiError } from "../../supabase/functions/_shared/toshl_importer/toshl_client.ts";
 import { categories, readFixture, SETTINGS } from "../support/helpers.ts";
 import { startApp } from "../support/app_harness.ts";
 
@@ -21,7 +23,7 @@ const withCategories = (...names: string[]) => {
 };
 const refresh = (preview: Preview, body = {}) => app.post(`/api/sessions/${preview.session_id}/refresh`, body);
 const approve = (preview: Preview, excluded_rows?: unknown) =>
-  app.post("/api/import", { session_id: preview.session_id, excluded_rows });
+  app.post("/api/import", { session_id: preview.session_id, fingerprint: preview.fingerprint, excluded_rows });
 const find = (preview: Preview, vendor: string) => preview.transactions.find((row) => row.vendor === vendor)!;
 
 beforeEach(async () => {
@@ -248,8 +250,8 @@ describe("cut date", () => {
     const cleared = (await refresh(preview, { cut_date: null })).body;
     assert.deepEqual([cleared.cut_date, cleared.filtered_out], [null, 0]);
 
-    await refresh(preview, { cut_date: "2026-10-15" });
-    assert.equal((await approve(preview)).body.created, 1);
+    const again = (await refresh(preview, { cut_date: "2026-10-15" })).body;
+    assert.equal((await approve(again)).body.created, 1);
     assert.deepEqual(app.state.toshl.created.map(({ date }) => date), ["2026-10-15"]);
   });
 
@@ -264,9 +266,9 @@ describe("cut date", () => {
     const filtered = (await refresh(preview, { cut_date: "2026-10-15" })).body;
     assert.deepEqual(filtered.transactions.map((row: { row_index: number }) => row.row_index), [0]);
 
-    assert.equal((await approve(preview, [0])).body.error, "no_transactions");
-    await refresh(preview, { cut_date: null });
-    assert.deepEqual((await approve(preview, [0])).body, { done: true, created: 1, skipped: 0, ignored: 0, excluded: 1 });
+    assert.equal((await approve(filtered, [0])).body.error, "no_transactions");
+    const cleared = (await refresh(preview, { cut_date: null })).body;
+    assert.deepEqual((await approve(cleared, [0])).body, { done: true, created: 1, skipped: 0, ignored: 0, excluded: 1 });
     assert.deepEqual(app.state.toshl.created.map(({ tags }) => tags[0]), ["Mock Games"]);
   });
 });
@@ -281,11 +283,12 @@ describe("import", () => {
     assert.deepEqual((await approve(again)).body, { done: true, created: 0, skipped: 6, ignored: 0, excluded: 0 });
   });
 
-  test("a finished session cannot be approved again, and its rows are gone", async () => {
+  test("approving a finished import again repeats its result, and its rows are gone", async () => {
     const preview = await app.preview("mapped-only.json");
-    await approve(preview);
+    const first = await approve(preview);
 
-    assert.equal((await approve(preview)).status, 404);
+    assert.deepEqual(await approve(preview), first);
+    assert.equal(app.state.toshl.created.length, 1);
     const rows = await app.db.asAdmin((query) => query("select canonical, toshl_snapshot from import_sessions"));
     assert.deepEqual(rows, [{ canonical: null, toshl_snapshot: null }]);
   });
@@ -354,7 +357,7 @@ describe("import", () => {
 
     assert.deepEqual([failed.status, failed.body.error], [502, "toshl_error"]);
     assert.equal(failed.body.details.created, 3);
-    assert.match(failed.body.message, /3 entries are already saved/);
+    assert.match(failed.body.message, /3 entries are already saved.*may have saved a few more/);
     assert.deepEqual((await app.json("GET", "/api/config")).body.interrupted, {
       session_id: preview.session_id,
       created: 3,
@@ -403,7 +406,10 @@ describe("progress", () => {
 
   test("an import streams how many entries are saved", async () => {
     const preview = await app.preview("amex.csv");
-    const lines = await app.stream("/api/import", { session_id: preview.session_id });
+    const lines = await app.stream("/api/import", {
+      session_id: preview.session_id,
+      fingerprint: preview.fingerprint,
+    });
 
     assert.deepEqual(
       lines.filter((line) => line.type === "import").map(({ created, total }) => [created, total]),
@@ -415,5 +421,113 @@ describe("progress", () => {
   test("a failure is the last line", async () => {
     const lines = await app.stream("/api/import", { session_id: "nope" });
     assert.deepEqual([lines.at(-1).type, lines.at(-1).status, lines.at(-1).error], ["error", 404, "session_not_found"]);
+  });
+});
+
+describe("what is approved is what is imported", () => {
+  const changed = async (preview: Preview) => {
+    const { status, body } = await approve(preview);
+    assert.deepEqual([status, body.error], [409, "preview_changed"]);
+    assert.deepEqual(app.state.toshl.created, []);
+  };
+
+  test("a cut date that changed behind the page stops the import", async (t) => {
+    const preview = (await refresh(await app.preview("two-dates.json"), { cut_date: "2026-10-15" })).body;
+    await app.db.asAdmin((query) => query("update import_sessions set toshl_snapshot = null"));
+    t.mock.method(app.state.toshl, "categories", () => Promise.reject(new ToshlApiError("Toshl is down", 503)));
+    assert.equal((await refresh(preview, { cut_date: null })).status, 502);
+    t.mock.restoreAll();
+
+    await changed(preview);
+    const current = (await refresh(preview)).body;
+    assert.equal((await approve(current)).body.created, 2);
+  });
+
+  test("a mapping or setting that changed behind the page stops the import", async () => {
+    const preview = await app.preview("mapped-only.json");
+    const [rule] = (await app.mappings.rules()).filter(({ vendor }) => vendor === "Pet Shop");
+    await app.mappings.update(rule.id, { ...rule, category: "Bill" });
+    await changed(preview);
+
+    const current = (await refresh(preview)).body;
+    await app.settings.save({ ...SETTINGS, toshl_account_id: "42" });
+    await changed(current);
+  });
+
+  test("a request that does not say what was approved is refused", async () => {
+    await changed({ ...(await app.preview("mapped-only.json")), fingerprint: "" });
+  });
+
+  test("excluding one of two identical rows leaves the other as shown", async () => {
+    await approve(await app.preview("duplicates.json"), [1]);
+    const preview = await app.preview("duplicates.json");
+    assert.deepEqual(preview.transactions.map(({ status }) => status), ["skip", "create"]);
+
+    const { body } = await approve(preview, [0]);
+    assert.deepEqual([body.created, body.skipped, body.excluded], [1, 0, 1]);
+    assert.equal(app.state.toshl.created.length, 2);
+  });
+});
+
+describe("uncertain results", () => {
+  test("a write without an answer is reported as possibly saved, and not repeated", async (t) => {
+    const preview = await app.preview("mapped-only.json");
+    const { toshl } = app.state;
+    const createEntry = toshl.createEntry.bind(toshl);
+    t.mock.method(toshl, "createEntry", async (entry: EntryPayload) => {
+      await createEntry(entry);
+      throw new ToshlApiError("Toshl took too long to answer", 0);
+    });
+
+    const { body } = await approve(preview);
+    assert.match(body.message, /may have saved some entries/);
+    assert.doesNotMatch(body.message, /Nothing was saved/);
+    assert.equal((await app.json("GET", "/api/config")).body.interrupted.session_id, preview.session_id);
+
+    t.mock.restoreAll();
+    assert.equal((await approve(preview)).body.skipped, 1);
+    assert.equal(toshl.created.length, 1);
+  });
+
+  test("a clear refusal says that nothing was saved", async () => {
+    const preview = await app.preview("mapped-only.json");
+    Object.assign(app.state.toshl.behaviour, { failWrites: 1, failStatus: 400 });
+
+    assert.match((await approve(preview)).body.message, /Nothing was saved/);
+    assert.equal((await app.json("GET", "/api/config")).body.interrupted, null);
+  });
+});
+
+describe("vendors that both take and send money", () => {
+  const FRIEND = [
+    { vendor: "SAMPLE FRIEND", amount: 20, date: "2026-10-02" },
+    { vendor: "SAMPLE FRIEND", amount: -30, date: "2026-10-01" },
+  ];
+  const upload = async () =>
+    (await app.upload({ name: "friend.json", text: JSON.stringify(FRIEND) })).body as Preview;
+
+  test("an income-only mapping is reported as incomplete and can be completed", async () => {
+    await app.mappings.createMany([
+      { match: "^SAMPLE FRIEND$", vendor: "Friend", income_category: "Other", tags: ["friend"] },
+    ]);
+    const preview = await upload();
+    const { rule_id } = preview.transactions[0].mapping!;
+
+    assert.equal(preview.status, "incomplete_mappings");
+    assert.deepEqual(preview.incomplete_mappings, [{ rule_id, vendor: "Friend", type: "expense" }]);
+    assert.deepEqual(preview.missing_categories, []);
+
+    const { body } = await app.post("/api/mappings", {
+      session_id: preview.session_id,
+      rule_id,
+      vendor: "Friend",
+      category: "Bill",
+      income_category: "Other",
+      tags: ["friend"],
+    });
+    assert.deepEqual([body.status, body.transactions.map((row: { category: string }) => row.category)], [
+      "ready",
+      ["Bill", "Other"],
+    ]);
   });
 });

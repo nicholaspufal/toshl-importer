@@ -14,6 +14,8 @@ test("normalizes vendor strings", () => {
     "MKTP CA*5E3ED86U0 866-216-1072": "MKTP CA 5E3ED86U0 866 216",
     "Placeholder Air  0144115727694": "PLACEHOLDER AIR",
     "Interac e-Transfer® Received": "INTERAC E TRANSFER RECEIVED",
+    " 山田太郎 ": "山田太郎",
+    "12345678": "12345678",
   };
 
   for (const [raw, expected] of Object.entries(cases)) assert.equal(normalizeVendor(raw), expected);

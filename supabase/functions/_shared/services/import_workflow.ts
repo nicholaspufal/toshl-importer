@@ -2,6 +2,8 @@ import {
   entryCurrency,
   Importer,
   type ImportResult,
+  type IncompleteMapping,
+  IncompleteMappingsError,
   MissingCategoriesError,
   translate,
   UnmappedVendorsError,
@@ -24,7 +26,7 @@ import { ToshlResolver } from "../toshl_importer/toshl_resolver.ts";
 import { VendorMapper } from "../toshl_importer/vendor_mapper.ts";
 import { AppError } from "./errors.ts";
 import type { MappingStore } from "./mapping_store.ts";
-import type { ImportSession, SessionStore } from "./session_store.ts";
+import type { ImportSession, ImportSummary, SessionStore } from "./session_store.ts";
 import { missingSettings } from "./settings_input.ts";
 import type { SettingsStore } from "./settings_store.ts";
 import {
@@ -150,32 +152,52 @@ export class ImportWorkflow {
   }
 
   // Runs one pass. `done` is false when the time budget ended it early, and the
-  // caller should ask again.
-  async import(id: string, excludedRows: unknown) {
+  // caller should ask again. `fingerprint` comes from the preview the user
+  // approved, and nothing is written when it no longer applies.
+  async import(id: string, excludedRows: unknown, fingerprint: unknown): Promise<ImportSummary> {
+    // The browser may have missed the answer of a pass that finished.
+    const finished = await this.#stores.sessions.summary(id);
+    if (finished) return finished;
+
     const { canonical } = await this.#stores.sessions.read(id);
     const excluded = normalizeExcludedRows(excludedRows, canonical.length);
     const startedAt = this.#now();
 
     this.#step("Validating transactions");
     const session = await this.#stores.sessions.claim(id, excluded);
-    let finished = false;
+    let uncertain = false;
 
     try {
-      const { settings, client } = await this.#connect();
-      const indexed = applyCutDate(session);
-      const selected = indexed.filter(([rowIndex]) => !excluded.includes(rowIndex));
+      const [{ settings, client }, rules] = await Promise.all([
+        this.#connect(),
+        this.#stores.mappings.rules(),
+      ]);
 
-      if (selected.length === 0) {
+      if (fingerprint !== await fingerprintOf(session, settings, rules)) {
+        throw new AppError(
+          "preview_changed",
+          "Something changed since this preview was made, so nothing was imported. Review it again.",
+          409,
+        );
+      }
+
+      const indexed = applyCutDate(session);
+      const isExcluded = ([rowIndex]: IndexedTransaction) => excluded.includes(rowIndex);
+      const excludedCount = indexed.filter(isExcluded).length;
+
+      if (excludedCount === indexed.length) {
         throw new AppError(
           "no_transactions",
           "No transactions to import. Check the cut date and the excluded transactions.",
         );
       }
 
-      const transactions = selected.map(([, transaction]) => transaction);
+      const transactions = indexed.map(([, transaction]) => transaction);
+      const positionsWhere = (test: (row: IndexedTransaction) => boolean) =>
+        new Set(indexed.flatMap((row, position) => (test(row) ? [position] : [])));
       const createdRows = new Set(session.created_rows);
       const before = createdRows.size;
-      const mapper = new VendorMapper(await this.#stores.mappings.rules());
+      const mapper = new VendorMapper(rules);
 
       this.#step("Checking Toshl for duplicates");
       const toshl = prefetchingClient(client, transactions);
@@ -191,11 +213,11 @@ export class ImportWorkflow {
       try {
         result = await importer.import({
           transactions,
-          alreadyCreated: new Set(
-            selected.flatMap(([rowIndex], position) => (createdRows.has(rowIndex) ? [position] : [])),
-          ),
+          alreadyCreated: positionsWhere(([rowIndex]) => createdRows.has(rowIndex)),
+          excluded: positionsWhere(isExcluded),
+          beforeWrite: () => this.#stores.sessions.renew(id, session.lease_id),
           onCreated: async (positions) => {
-            const rows = positions.map((position) => selected[position][0]);
+            const rows = positions.map((position) => indexed[position][0]);
             rows.forEach((row) => createdRows.add(row));
             await this.#stores.sessions.recordCreated(id, rows);
           },
@@ -204,24 +226,25 @@ export class ImportWorkflow {
           shouldStop: () => this.#now() - startedAt > this.#passBudgetMs,
         });
       } catch (error) {
+        uncertain = isUnanswered(error);
         throw importFailure(error, createdRows.size);
       }
 
-      if (result.done) {
-        await this.#stores.sessions.finish(id);
-        finished = true;
-      }
-
-      return {
+      const summary = {
         done: result.done,
         created: createdRows.size,
         // Rows written by earlier passes come back as duplicates.
-        skipped: result.skipped.length - selected.filter(([row]) => session.created_rows.includes(row)).length,
+        skipped: result.skipped.length -
+          indexed.filter((row) => session.created_rows.includes(row[0]) && !isExcluded(row)).length,
         ignored: result.ignored.length,
-        excluded: indexed.length - selected.length,
+        excluded: excludedCount,
       };
+
+      if (result.done) await this.#stores.sessions.finish(id, session.lease_id, summary);
+      return summary;
     } finally {
-      if (!finished) await this.#stores.sessions.release(id);
+      // Does nothing when the import finished or another pass took over.
+      await this.#stores.sessions.release(id, session.lease_id, { uncertain });
     }
   }
 
@@ -256,6 +279,7 @@ export class ImportWorkflow {
     const mappings = transactions.map((transaction) => mapper.call(transaction.vendor));
     const unmapped = buildUnmapped(transactions, mappings, settings, snapshot);
     let missingCategories: MissingCategoriesError["categories"] = [];
+    let incompleteMappings: IncompleteMapping[] = [];
     let result: ImportResult | null = null;
 
     if (unmapped.length === 0 && transactions.length > 0) {
@@ -276,8 +300,9 @@ export class ImportWorkflow {
           ),
         });
       } catch (error) {
-        if (!(error instanceof MissingCategoriesError)) throw error;
-        missingCategories = error.categories;
+        if (error instanceof MissingCategoriesError) missingCategories = error.categories;
+        else if (error instanceof IncompleteMappingsError) incompleteMappings = error.mappings;
+        else throw error;
       }
     }
 
@@ -285,10 +310,13 @@ export class ImportWorkflow {
 
     return {
       session_id: session.id,
+      fingerprint: await fingerprintOf(session, settings, rules),
       status: transactions.length === 0
         ? "empty"
         : unmapped.length > 0
         ? "needs_mapping"
+        : incompleteMappings.length > 0
+        ? "incomplete_mappings"
         : missingCategories.length > 0
         ? "missing_categories"
         : "ready",
@@ -296,6 +324,7 @@ export class ImportWorkflow {
       stats: buildStats(transactions, mappings, rows, session.files.length, settings, snapshot),
       unmapped,
       missing_categories: missingCategories,
+      incomplete_mappings: incompleteMappings,
       categories: categoryNames(snapshot, "expense"),
       income_categories: categoryNames(snapshot, "income"),
       tag_suggestions: [...new Set([...rules.flatMap((rule) => rule.tags), ...STANDARD_TAGS])].sort(compareText),
@@ -328,7 +357,27 @@ export class ImportWorkflow {
 }
 
 export type Preview = Awaited<ReturnType<ImportWorkflow["preview"]>>;
-export type ImportSummary = Awaited<ReturnType<ImportWorkflow["import"]>>;
+export type { ImportSummary };
+
+// Identifies everything on our side that decides what an import writes.
+async function fingerprintOf(session: ImportSession, settings: Settings, rules: VendorRule[]): Promise<string> {
+  const { toshl_account_id, base_currency, refund_category, owners } = settings;
+  const state = JSON.stringify([
+    session.id,
+    session.cut_date,
+    [toshl_account_id, base_currency, refund_category],
+    owners.map((owner) => [owner.name, owner.income_tag]),
+    rules.map((rule) => [rule.match, rule.vendor, rule.category, rule.income_category, rule.tags, rule.ignore]),
+  ]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(state));
+
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// Without a clear refusal from Toshl, a write may have been saved anyway.
+function isUnanswered(error: unknown): boolean {
+  return error instanceof ToshlApiError && (error.status === 0 || error.status >= 500);
+}
 
 function importFailure(error: unknown, created: number): unknown {
   if (error instanceof MissingCategoriesError) {
@@ -337,11 +386,18 @@ function importFailure(error: unknown, created: number): unknown {
   if (error instanceof UnmappedVendorsError) {
     return new AppError("unmapped_vendors", "Map every vendor before importing.", 422, error.vendors);
   }
+  if (error instanceof IncompleteMappingsError) {
+    return new AppError("incomplete_mappings", error.message, 422, error.mappings);
+  }
   if (!(error instanceof ToshlApiError)) return error;
 
-  const saved = created === 0
+  const known = created === 0
     ? "Nothing was saved."
     : `${created} ${created === 1 ? "entry is" : "entries are"} already saved and will not be repeated.`;
+  const saved = isUnanswered(error)
+    ? `${created === 0 ? "" : `${known} `}Toshl may have saved ${created === 0 ? "some entries" : "a few more"} ` +
+      "without confirming it. Retry checks before creating anything."
+    : known;
   return new AppError("toshl_error", `${error.message.replace(/\.$/, "")}. ${saved}`, 502, { created });
 }
 

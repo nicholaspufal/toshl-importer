@@ -27,6 +27,14 @@ export interface ImportSession {
   toshl_snapshot: ToshlSnapshot | null;
 }
 
+export interface ImportSummary {
+  done: boolean;
+  created: number;
+  skipped: number;
+  ignored: number;
+  excluded: number;
+}
+
 const COLUMNS = `id, canonical, files, cut_date::text as cut_date, excluded_rows, created_rows, toshl_snapshot`;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -85,7 +93,7 @@ export class SessionStore {
 
   // Takes the only import slot. Two clicks, two tabs or two sessions cannot
   // both get it. A slot left behind by a crash frees itself with its lease.
-  async claim(id: string, excludedRows: number[]): Promise<ImportSession> {
+  async claim(id: string, excludedRows: number[]): Promise<ImportSession & { lease_id: string }> {
     await this.read(id);
 
     try {
@@ -93,13 +101,13 @@ export class SessionStore {
         await query(
           "update public.import_sessions set status = 'open' where status = 'importing' and lease_until < now()",
         );
-        const [row] = await query<ImportSession>(
+        const [row] = await query<ImportSession & { lease_id: string }>(
           `update public.import_sessions
-           set status = 'importing',
+           set status = 'importing', lease_id = gen_random_uuid(),
              lease_until = now() + make_interval(secs => ${LEASE_SECONDS}),
              excluded_rows = ${INT_ARRAY("$2")}
            where id = $1::text::uuid and status = 'open'
-           returning ${COLUMNS}`,
+           returning ${COLUMNS}, lease_id`,
           [id, JSON.stringify(excludedRows)],
         );
         return row ?? inProgress();
@@ -110,6 +118,18 @@ export class SessionStore {
     }
   }
 
+  // Extends the lease, or fails when another pass has taken over.
+  async renew(id: string, leaseId: string): Promise<void> {
+    const rows = await this.#query(
+      `update public.import_sessions set lease_until = now() + make_interval(secs => ${LEASE_SECONDS})
+       where id = $1::text::uuid and lease_id = $2::text::uuid and status = 'importing' returning id`,
+      id,
+      leaseId,
+    );
+    if (rows.length === 0) inProgress();
+  }
+
+  // Not tied to the lease: a saved entry is a fact, whoever saved it.
   async recordCreated(id: string, rows: number[]): Promise<void> {
     await this.#query(
       `update public.import_sessions set created_rows = created_rows || ${INT_ARRAY("$2")}
@@ -120,29 +140,44 @@ export class SessionStore {
   }
 
   // The preview must be read again after a pass, because Toshl has changed.
-  async release(id: string): Promise<void> {
-    await this.#query(
-      `update public.import_sessions set status = 'open', lease_until = null, toshl_snapshot = null
-       where id = $1::text::uuid and status = 'importing'`,
-      id,
-    );
-  }
-
-  async finish(id: string): Promise<void> {
+  async release(id: string, leaseId: string, { uncertain }: { uncertain: boolean }): Promise<void> {
     await this.#query(
       `update public.import_sessions
-       set status = 'done', lease_until = null, canonical = null, files = '[]', toshl_snapshot = null
-       where id = $1::text::uuid`,
+       set status = 'open', lease_until = null, toshl_snapshot = null, uncertain = uncertain or $3::text::boolean
+       where id = $1::text::uuid and lease_id = $2::text::uuid and status = 'importing'`,
       id,
+      leaseId,
+      String(uncertain),
     );
   }
 
-  // The latest import that wrote some entries but not all of them.
+  async finish(id: string, leaseId: string, summary: ImportSummary): Promise<void> {
+    await this.#query(
+      `update public.import_sessions
+       set status = 'done', lease_until = null, canonical = null, files = '[]', toshl_snapshot = null,
+         summary = $3::text::jsonb
+       where id = $1::text::uuid and lease_id = $2::text::uuid`,
+      id,
+      leaseId,
+      JSON.stringify(summary),
+    );
+  }
+
+  // The result of an import that already finished.
+  async summary(id: string): Promise<ImportSummary | null> {
+    const [row] = await this.#query<{ summary: ImportSummary | null }>(
+      "select summary from public.import_sessions where id = $1::text::uuid and status = 'done'",
+      id,
+    );
+    return row?.summary ?? null;
+  }
+
+  // The latest import that saved, or may have saved, some entries but not all.
   async interrupted(): Promise<{ session_id: string; created: number } | null> {
     const [row] = await this.#db.asUser(this.#userId, (query) =>
       query<{ session_id: string; created: number }>(
         `select id as session_id, cardinality(created_rows) as created from public.import_sessions
-         where status <> 'done' and cardinality(created_rows) > 0
+         where status <> 'done' and (cardinality(created_rows) > 0 or uncertain or status = 'importing')
            and created_at > now() - make_interval(hours => ${TTL_HOURS})
          order by created_at desc limit 1`,
       ));

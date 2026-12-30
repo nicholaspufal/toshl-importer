@@ -40,9 +40,6 @@ export function ruleProblem(rule: RuleInput): string | null {
   if (rule.ignore) return null;
   if (!rule.vendor) return "Canonical vendor is required";
   if (!rule.category && !rule.income_category) return "Expense or income category is required";
-  if (rule.category && rule.income_category) {
-    return "Use either an expense or an income category, not both";
-  }
   if (rule.tags.length === 0) return "At least one tag is required";
 
   return null;

@@ -42,7 +42,6 @@ describe("mapping store", () => {
       [rule("("), /not a valid regular expression/],
       [rule("x".repeat(201)), /at most 200/],
       [rule("bad", { category: "" }), /category is required/],
-      [rule("bad", { income_category: "Other" }), /not both/],
       [rule("bad", { tags: [] }), /At least one tag/],
       [rule("PHONE CO"), /A different rule \(Phone Co\)/],
     ];
@@ -70,6 +69,17 @@ describe("mapping store", () => {
 
     assert.deepEqual([updated.category, updated.income_category, updated.tags], ["Purchases", "", ["Alex"]]);
     await assert.rejects(app.mappings.update(ignored.id, rule("x")), failsWith("invalid_mapping", /Ignore rules/));
+  });
+
+  test("an update can change the pattern, but not to one that is taken", async () => {
+    const [, salary, other] = await app.mappings.rules();
+
+    assert.equal((await app.mappings.update(salary.id, { ...salary, match: "^NEW$" })).match, "^NEW$");
+    assert.equal((await app.mappings.rules())[1].match, "^NEW$");
+    await assert.rejects(
+      app.mappings.update(salary.id, { ...salary, match: other.match }),
+      failsWith("invalid_mapping", /already uses/),
+    );
   });
 });
 
@@ -154,6 +164,7 @@ describe("sign-in check", () => {
       [check(() => Response.json(user), {}), 401],
       [check(() => new Response("", { status: 403 })), 401],
       [check(() => new Response("", { status: 500 })), 503],
+      [check(() => new Response("", { status: 429 })), 503],
       [check(() => Response.json({ ...user, email: "other@example.com" })), 403],
       [check(() => Response.json({ ...user, email_confirmed_at: null })), 403],
     ];

@@ -32,6 +32,7 @@ test("dates are validated against the calendar", () => {
   assert.equal(parseIsoDate("not-a-date"), null);
   assert.equal(parseDayMonthYear("1 Oct 2026"), "2026-10-01");
   assert.equal(parseDayMonthYear("01 October 2026"), "2026-10-01");
+  assert.equal(parseDayMonthYear("22 Sept 2026"), "2026-09-22");
   assert.equal(parseDayMonthYear("31 Feb 2026"), null);
   assert.equal(addDays("2026-12-31", 2), "2027-01-02");
   assert.equal(addDays("2026-03-01", -2), "2026-02-27");

@@ -62,11 +62,20 @@ test("sessions", async () => {
   await sessions.recordCreated(id, [4]);
   await assert.rejects(sessions.claim(id, []), /already running/);
   await assert.rejects(sessions.claim(await sessions.create(canonical, []), []), /already running/);
-  await sessions.release(id);
+  await sessions.renew(id, claimed.lease_id);
+  await sessions.release(id, claimed.lease_id, { uncertain: true });
   assert.deepEqual((await sessions.read(id)).created_rows, [1, 3, 4]);
   assert.deepEqual(await sessions.interrupted(), { session_id: id, created: 3 });
 
-  await sessions.finish(id);
+  // An older pass can neither act for the current one nor end it.
+  const current = await sessions.claim(id, []);
+  await assert.rejects(sessions.renew(id, claimed.lease_id), /already running/);
+  await sessions.release(id, claimed.lease_id, { uncertain: false });
+  await sessions.renew(id, current.lease_id);
+
+  const summary = { done: true, created: 3, skipped: 1, ignored: 0, excluded: 2 };
+  await sessions.finish(id, current.lease_id, summary);
+  assert.deepEqual(await sessions.summary(id), summary);
   await assert.rejects(sessions.read(id), /not found/);
 });
 
