@@ -49,7 +49,8 @@ flowchart LR
 
 ## Try it locally
 
-You need Node 24 and Yarn. Docker is not needed.
+You need Node 24 and Yarn. Docker is not needed: the database is [PGlite](https://pglite.dev), a Postgres that runs inside
+Node.
 
 ```bash
 yarn install
@@ -86,4 +87,5 @@ Follow the [setup guide](docs/setup.md).
 
 - [Using the app](docs/usage.md)
 - [Architecture](docs/architecture.md), including how to add a bank
+- [Local development](docs/development.md), and how it differs from production
 - [Setup guide](docs/setup.md)

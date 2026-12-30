@@ -25,6 +25,8 @@ Paths below are relative to `supabase/functions/_shared/`. See `docs/architectur
 - Relative imports need their `.ts` extension.
 - Amounts go through `toshl_importer/support/decimal.ts` and dates through `toshl_importer/support/dates.ts`. Do not use
   `Number()` or `new Date()` on statement values: `Number("")` is 0.
+- Local development is not identical to production. Read `docs/development.md` before changing SQL, request headers or
+  anything that depends on Supabase or Cloudflare.
 - Never change a migration that has been applied. Add a new one in `supabase/migrations/`.
 
 ## Vendor mappings
