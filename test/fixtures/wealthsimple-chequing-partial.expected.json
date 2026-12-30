@@ -10,7 +10,7 @@
     },
     {
       "vendor": "Salary - Sam",
-      "amount": -3000.0,
+      "amount": -3000,
       "date": "2026-10-14",
       "account": "WKTEST0002CAD",
       "owner": "Sam"

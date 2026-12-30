@@ -8,12 +8,12 @@
     },
     {
       "vendor": "Mock Games",
-      "amount": 16.0,
+      "amount": 16,
       "date": "2026-10-12"
     },
     {
       "vendor": "Mock Games",
-      "amount": 16.0,
+      "amount": 16,
       "date": "2026-10-12"
     },
     {
@@ -23,7 +23,7 @@
     },
     {
       "vendor": "Demo Pharmacy",
-      "amount": -10.0,
+      "amount": -10,
       "date": "2026-10-10"
     }
   ],

@@ -3,7 +3,7 @@
   "transactions": [
     {
       "vendor": "Example Employer",
-      "amount": -5000.0,
+      "amount": -5000,
       "date": "2026-10-02",
       "account": "10000001",
       "owner": "Alex"
@@ -17,14 +17,14 @@
     },
     {
       "vendor": "Insurance Co",
-      "amount": 250.0,
+      "amount": 250,
       "date": "2026-10-04",
       "account": "10000001",
       "owner": "Alex"
     },
     {
       "vendor": "Example Employer",
-      "amount": -4200.0,
+      "amount": -4200,
       "date": "2026-10-05",
       "account": "10000002",
       "owner": "Sam"

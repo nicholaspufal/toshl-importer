@@ -1,7 +1,7 @@
 {
   "created": [
     {
-      "amount": -25.0,
+      "amount": -25,
       "date": "2026-10-21",
       "category": "Food & Drinks",
       "tags": [
@@ -10,7 +10,7 @@
       ],
       "currency": {
         "code": "CAD",
-        "rate": 1.0
+        "rate": 1
       },
       "account": "1000001"
     },
@@ -24,12 +24,12 @@
       ],
       "currency": {
         "code": "CAD",
-        "rate": 1.0
+        "rate": 1
       },
       "account": "1000001"
     },
     {
-      "amount": -40.0,
+      "amount": -40,
       "date": "2026-10-18",
       "category": "Home & Utilities",
       "tags": [
@@ -38,12 +38,12 @@
       ],
       "currency": {
         "code": "CAD",
-        "rate": 1.0
+        "rate": 1
       },
       "account": "1000001"
     },
     {
-      "amount": -100.0,
+      "amount": -100,
       "date": "2026-10-14",
       "category": "Leisure",
       "tags": [
@@ -52,12 +52,12 @@
       ],
       "currency": {
         "code": "CAD",
-        "rate": 1.0
+        "rate": 1
       },
       "account": "1000001"
     },
     {
-      "amount": -100.0,
+      "amount": -100,
       "date": "2026-10-14",
       "category": "Leisure",
       "tags": [
@@ -66,12 +66,12 @@
       ],
       "currency": {
         "code": "CAD",
-        "rate": 1.0
+        "rate": 1
       },
       "account": "1000001"
     },
     {
-      "amount": 12.0,
+      "amount": 12,
       "date": "2026-10-13",
       "category": "Refund",
       "tags": [
@@ -79,12 +79,12 @@
       ],
       "currency": {
         "code": "CAD",
-        "rate": 1.0
+        "rate": 1
       },
       "account": "1000001"
     },
     {
-      "amount": 1000.0,
+      "amount": 1000,
       "date": "2026-10-12",
       "category": "Salary",
       "tags": [
@@ -93,7 +93,7 @@
       ],
       "currency": {
         "code": "CAD",
-        "rate": 1.0
+        "rate": 1
       },
       "account": "1000001"
     },
@@ -107,7 +107,7 @@
       ],
       "currency": {
         "code": "CAD",
-        "rate": 1.0
+        "rate": 1
       },
       "account": "1000001"
     },
@@ -129,7 +129,7 @@
   "ignored": [
     {
       "vendor": "PAYMENT RECEIVED - THANK YOU",
-      "amount": -100.0,
+      "amount": -100,
       "date": "2026-10-09"
     }
   ]

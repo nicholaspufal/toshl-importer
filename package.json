@@ -14,6 +14,7 @@
     "test": "node --test \"test/**/*.test.ts\"",
     "test:e2e": "playwright test --config test/e2e/playwright.config.ts",
     "check": "yarn -s typecheck && yarn -s test && yarn -s test:e2e",
+    "fixtures:update": "node scripts/update_fixtures.ts",
     "config:import": "node scripts/config_import.ts",
     "config:export": "node scripts/config_export.ts",
     "db:check": "node scripts/db_check.ts",

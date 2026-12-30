@@ -30,7 +30,8 @@ Browser ── web app (Cloudflare Worker, static files)
 
 1. Add an adapter in `toshl_importer/sources/` that extends `CsvSource`.
 2. Register it in `toshl_importer/sources.ts`.
-3. Add a made-up statement and its expected output to `test/fixtures/`, and its name to `test/sources/sources.test.ts`.
+3. Add a made-up statement to `test/fixtures/` and its name to `test/sources/sources.test.ts`.
+4. Run `yarn fixtures:update` and check the expected output it writes.
 
 Adapters handle one bank's format. Vendor rules never belong in them.
 
