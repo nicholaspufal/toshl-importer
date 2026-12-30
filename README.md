@@ -30,6 +30,7 @@
 - [Common questions](#common-questions)
 - [Commands](#commands)
 - [More docs](#more-docs)
+- [License](#license)
 
 ## What is this, in a nutshell
 
@@ -318,3 +319,7 @@ Supabase's free tier doesn't have them, so run `yarn config:export backups/confi
 - [Setup guide](docs/setup.md), for hosting your own
 - [Local development](docs/development.md), and how it differs from production
 - [Architecture](docs/architecture.md), including how duplicates and retries work
+
+## License
+
+[MIT](LICENSE). Use it, change it, share it.
