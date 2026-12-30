@@ -41,11 +41,11 @@ echo "1/4 Database migrations"
 supabase db push --remote="$SUPABASE_DB_URL" --yes
 
 echo "2/4 Function secrets"
-supabase secrets set --remote="$SUPABASE_PROJECT_REF" --env-file "$secrets"
+supabase secrets set --remote="$SUPABASE_PROJECT_REF" --env-file "$secrets" --yes
 
 echo "3/4 API function"
 # The function checks sign-ins itself, and /api/health is public.
-supabase functions deploy api --remote="$SUPABASE_PROJECT_REF" --use-api --no-verify-jwt
+supabase functions deploy api --remote="$SUPABASE_PROJECT_REF" --use-api --no-verify-jwt --yes
 
 echo "4/4 Web app"
 node scripts/build.ts
