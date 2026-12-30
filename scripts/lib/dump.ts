@@ -37,8 +37,16 @@ export async function restoreTables(db: Database, userId: string, dump: Dump): P
     for (const table of TABLES) {
       const rows = dump.tables[table].map((row) => ({ ...row, user_id: userId }));
       await query(`delete from public.${table}`);
+      if (rows.length === 0) continue;
+
+      // Only the columns in the dump, so that columns added since then keep
+      // their defaults.
+      const names = Object.keys(rows[0]);
+      if (!names.every((name) => /^[a-z_]+$/.test(name))) throw new Error("The dump has an invalid column name.");
+      const columns = names.join(", ");
       await query(
-        `insert into public.${table} select * from jsonb_populate_recordset(null::public.${table}, $1::text::jsonb)`,
+        `insert into public.${table} (${columns})
+         select ${columns} from jsonb_populate_recordset(null::public.${table}, $1::text::jsonb)`,
         [JSON.stringify(rows)],
       );
     }

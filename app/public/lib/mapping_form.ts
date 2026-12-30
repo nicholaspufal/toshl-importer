@@ -3,12 +3,23 @@ import { button, el, field, setMessage, textInput } from "./dom.ts";
 export interface MappingValues {
   vendor: string;
   category: string;
+  income_category: string;
   tags: string[];
   match: string;
 }
 
+interface CategoryField {
+  names: string[];
+  // Offers an empty choice with this label. Without it, a category is required.
+  none?: string;
+}
+
 interface MappingFormOptions extends MappingValues {
-  categories: string[];
+  // Which categories to ask for. A vendor can have both.
+  expense?: CategoryField;
+  income?: CategoryField;
+  // The normalized vendor text that the pattern has to match.
+  example: string;
   // Without this, an empty tag list falls back to the vendor name.
   requireTags?: boolean;
   submitLabel: string;
@@ -18,11 +29,12 @@ interface MappingFormOptions extends MappingValues {
 }
 
 export function buildMappingForm(options: MappingFormOptions): HTMLFormElement {
-  const { submitLabel, requireTags = false, onSubmit, onCancel } = options;
+  const { submitLabel, expense, income, example, requireTags = false, onSubmit, onCancel } = options;
   const vendor = textInput(options.vendor, { placeholder: "Canonical vendor name" });
-  const category = categorySelect(options.category, options.categories);
+  const category = expense && categorySelect(options.category, expense);
+  const incomeCategory = income && categorySelect(options.income_category, income);
   const tags = createTagEditor(options.tags);
-  const match = textInput(options.match, { readOnly: true });
+  const match = textInput(options.match);
   const error = el("p", "form-error");
   error.setAttribute("role", "alert");
   setMessage(error, options.error ?? "");
@@ -37,7 +49,8 @@ export function buildMappingForm(options: MappingFormOptions): HTMLFormElement {
       "div",
       "form-grid",
       field("Canonical vendor", vendor),
-      field("Category", category),
+      ...(category ? [field(income ? "Expense category" : "Category", category)] : []),
+      ...(incomeCategory ? [field(expense ? "Income category" : "Category", incomeCategory)] : []),
       field("Tags", tags.element),
       field("Match pattern", match),
     ),
@@ -49,14 +62,21 @@ export function buildMappingForm(options: MappingFormOptions): HTMLFormElement {
     event.preventDefault();
     const values = {
       vendor: vendor.value.trim(),
-      category: category.value,
+      category: category?.value ?? "",
+      income_category: incomeCategory?.value ?? "",
       tags: tags.read(),
-      match: match.value,
+      match: match.value.trim(),
     };
 
     if (!values.vendor) {
       setMessage(error, "Canonical vendor is required.");
       vendor.focus();
+      return;
+    }
+
+    if (!matches(values.match, example)) {
+      setMessage(error, `The match pattern must match "${example}".`);
+      match.focus();
       return;
     }
 
@@ -82,10 +102,24 @@ export function buildMappingForm(options: MappingFormOptions): HTMLFormElement {
   return form;
 }
 
-function categorySelect(value: string, categories: string[]): HTMLSelectElement {
-  const select = el("select", "select-input");
-  const names = !value || categories.includes(value) ? categories : [...categories, value];
+// The pattern for exactly this vendor, so that a new rule never catches others.
+export function exactPattern(vendor: string): string {
+  return `^${vendor.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
+}
 
+function matches(pattern: string, text: string): boolean {
+  try {
+    return pattern !== "" && new RegExp(pattern, "i").test(text);
+  } catch {
+    return false;
+  }
+}
+
+function categorySelect(value: string, { names: known, none }: CategoryField): HTMLSelectElement {
+  const select = el("select", "select-input");
+  const names = !value || known.includes(value) ? known : [...known, value];
+
+  if (none !== undefined) select.append(new Option(none, "", false, value === ""));
   names.forEach((name) => select.append(new Option(name, name, false, name === value)));
   return select;
 }

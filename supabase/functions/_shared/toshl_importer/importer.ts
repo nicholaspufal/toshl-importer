@@ -16,6 +16,8 @@ import type { VendorMapper } from "./vendor_mapper.ts";
 
 const CONCURRENCY = 4;
 const MAX_RATE_LIMIT_RETRIES = 4;
+// An existing entry without a currency matches a transaction in any currency.
+const ANY_CURRENCY = "*";
 
 export type Outcome = "create" | "skip" | "ignore";
 
@@ -44,18 +46,75 @@ export class MissingCategoriesError extends Error {
   }
 }
 
+export interface IncompleteMapping {
+  rule_id: string;
+  vendor: string;
+  type: EntryType;
+}
+
+// A rule has no category for the direction the money went.
+export class IncompleteMappingsError extends Error {
+  readonly mappings: IncompleteMapping[];
+
+  constructor(mappings: IncompleteMapping[]) {
+    super(`Mappings without a category: ${mappings.map(({ vendor, type }) => `${vendor} (${type})`).join(", ")}`);
+    this.mappings = mappings;
+  }
+}
+
 export interface ImportProgress {
   created: number;
   total: number;
 }
 
+export interface ImportHistory {
+  created: ReadonlySet<number>;
+  // Already in Toshl before this import wrote anything.
+  matched: ReadonlySet<number>;
+  // Sent without a clear answer.
+  unconfirmed: ReadonlySet<number>;
+  // The vendor tag each of those rows has in Toshl. Its mapping may have another
+  // one by now.
+  tags: ReadonlyMap<number, string>;
+}
+
+const NO_HISTORY: ImportHistory = {
+  created: new Set(),
+  matched: new Set(),
+  unconfirmed: new Set(),
+  tags: new Map(),
+};
+
+export interface TaggedRow {
+  position: number;
+  tag: string | undefined;
+}
+
+export interface CheckedRows {
+  // Already in Toshl, and not saved by this import.
+  matched: TaggedRow[];
+  // Unconfirmed rows that turned out to be saved.
+  confirmed: number[];
+  // Unconfirmed rows that were not. They are like any other row again.
+  missing: number[];
+}
+
 export interface ImportOptions {
   transactions: Transaction[];
   dryRun?: boolean;
-  // Positions already written by an earlier pass of the same import.
-  alreadyCreated?: ReadonlySet<number>;
-  // Awaited after each group of writes, before the next group starts.
-  onCreated?: (positions: number[]) => Promise<void>;
+  // What earlier passes of the same import know, as positions.
+  history?: ImportHistory;
+  // Positions the user left out. They still take part in duplicate matching, so
+  // leaving out one of two identical rows does not change what happens to the
+  // other.
+  excluded?: ReadonlySet<number>;
+  // Awaited once, after comparing with Toshl and before writing anything.
+  onChecked?: (found: CheckedRows) => Promise<void>;
+  // Awaited before each group of writes with the rows about to be sent. Throwing
+  // stops the import.
+  beforeWrite?: (sending: TaggedRow[]) => Promise<void>;
+  // Awaited after each group with the rows that now have a clear answer.
+  onAnswered?: (answer: { created: number[]; refused: number[] }) => Promise<void>;
   onProgress?: (progress: ImportProgress) => void;
   // When this returns true the pass stops cleanly between groups of writes.
   shouldStop?: () => boolean;
@@ -104,7 +163,12 @@ export class Importer {
 
   // Nothing is written unless every vendor is mapped and every category exists.
   async import(options: ImportOptions): Promise<ImportResult> {
-    const { transactions, dryRun = false, alreadyCreated = new Set<number>() } = options;
+    const {
+      transactions,
+      dryRun = false,
+      history = NO_HISTORY,
+      excluded = new Set<number>(),
+    } = options;
     if (transactions.length === 0) throw new Error("No transactions to import");
 
     const entries = await this.#preflight(transactions);
@@ -120,12 +184,13 @@ export class Importer {
     };
     const pending: { entry: Entry; probe: EntryPayload }[] = [];
 
-    // Rows written by an earlier pass claim their Toshl entries first, so an
-    // identical row that is still waiting is not mistaken for a duplicate.
-    const ordered = [
-      ...entries.filter((entry) => alreadyCreated.has(entry.position)),
-      ...entries.filter((entry) => !alreadyCreated.has(entry.position)),
-    ];
+    // Identical rows compete for the same Toshl entries, so those with a known
+    // history go first. Otherwise a row that was just saved could lose its entry
+    // to an identical one, and be saved again.
+    const rank = ({ position }: Entry) =>
+      history.created.has(position) ? 0 : history.matched.has(position) ? 1 : history.unconfirmed.has(position) ? 2 : 3;
+    const ordered = [...entries].sort((left, right) => rank(left) - rank(right));
+    const checked: CheckedRows = { matched: [], confirmed: [], missing: [] };
 
     for (const entry of ordered) {
       if (entry.mapping.ignore) {
@@ -134,18 +199,28 @@ export class Importer {
       }
 
       const probe = await this.#payload(entry, false);
-      const duplicate = entryKeys(probe, entry).find((key) => (counts.get(key) ?? 0) > 0);
+      const knownTag = history.tags.get(entry.position);
+      const keys = [
+        ...(knownTag ? entryKeys({ ...probe, tags: [knownTag] }, entry) : []),
+        ...entryKeys(probe, entry),
+      ];
+      const duplicate = keys.find((key) => (counts.get(key) ?? 0) > 0);
 
       if (duplicate) counts.set(duplicate, counts.get(duplicate)! - 1);
 
-      if (duplicate || alreadyCreated.has(entry.position)) {
+      if (duplicate || rank(entry) < 2) {
         result.outcomes[entry.position] = "skip";
-      } else {
-        pending.push({ entry, probe });
+        if (rank(entry) === 2) checked.confirmed.push(entry.position);
+        else if (rank(entry) > 0) checked.matched.push({ position: entry.position, tag: knownTag ?? probe.tags[0] });
+        continue;
       }
+
+      if (rank(entry) === 2) checked.missing.push(entry.position);
+      if (!excluded.has(entry.position)) pending.push({ entry, probe });
     }
 
     transactions.forEach((transaction, position) => {
+      if (excluded.has(position)) return;
       if (result.outcomes[position] === "ignore") result.ignored.push(transaction);
       if (result.outcomes[position] === "skip") result.skipped.push(transaction);
     });
@@ -155,21 +230,45 @@ export class Importer {
       return result;
     }
 
+    await options.onChecked?.(checked);
+
     // Tags first and one at a time, so parallel writes never race to create the
     // same tag.
     const writes: { position: number; payload: EntryPayload }[] = [];
     for (const { entry } of pending) {
-      writes.push({ position: entry.position, payload: await this.#payload(entry, true) });
+      const payload = await this.#payloadInTime(entry, options);
+      if (!payload) {
+        result.done = false;
+        return result;
+      }
+      writes.push({ position: entry.position, payload });
     }
 
     await this.#write(writes, result, options);
     return result;
   }
 
+  // Null when the time is up, also while waiting for a rate limit to pass.
+  async #payloadInTime(entry: Entry, { shouldStop = () => false }: ImportOptions): Promise<EntryPayload | null> {
+    for (let attempt = 1; !shouldStop(); attempt += 1) {
+      try {
+        return await this.#payload(entry, true);
+      } catch (error) {
+        if (!isRateLimit(error) || attempt > MAX_RATE_LIMIT_RETRIES) throw error;
+        await this.#pause(error, attempt);
+      }
+    }
+    return null;
+  }
+
+  #pause(error: ToshlApiError, attempt: number): Promise<void> {
+    return this.#sleep(Math.min(error.retryAfter ?? 2 ** attempt, 20) * 1000);
+  }
+
   async #write(
     writes: { position: number; payload: EntryPayload }[],
     result: ImportResult,
-    { onCreated, onProgress, shouldStop = () => false }: ImportOptions,
+    { beforeWrite, onAnswered, onProgress, shouldStop = () => false }: ImportOptions,
   ): Promise<void> {
     let concurrency = CONCURRENCY;
     let rateLimited = 0;
@@ -184,6 +283,7 @@ export class Importer {
       }
 
       const group = queue.slice(0, concurrency);
+      await beforeWrite?.(group.map(({ position, payload }) => ({ position, tag: payload.tags[0] })));
       const settled = await Promise.allSettled(
         group.map(({ payload }) => this.#client.createEntry({ ...payload, desc: "" })),
       );
@@ -191,8 +291,14 @@ export class Importer {
       const errors = settled.flatMap((item) => (item.status === "rejected" ? [item.reason] : []));
 
       result.created.push(...written.map(({ payload }) => payload));
-      // Record what was written before reporting any failure.
-      if (written.length > 0) await onCreated?.(written.map(({ position }) => position));
+      // Record the answers before reporting any failure.
+      await onAnswered?.({
+        created: written.map(({ position }) => position),
+        refused: group.flatMap(({ position }, index) => {
+          const answer = settled[index];
+          return answer.status === "rejected" && isRefusal(answer.reason) ? [position] : [];
+        }),
+      });
       onProgress?.({ created: result.created.length, total: writes.length });
 
       const failure = errors.find((error) => !isRateLimit(error));
@@ -209,8 +315,7 @@ export class Importer {
         rateLimited += 1;
         if (rateLimited > MAX_RATE_LIMIT_RETRIES) throw errors[0];
         concurrency = 1;
-        const suggested = (errors[0] as ToshlApiError).retryAfter;
-        await this.#sleep(Math.min(suggested ?? 2 ** rateLimited, 20) * 1000);
+        await this.#pause(errors[0], rateLimited);
       } else {
         rateLimited = 0;
       }
@@ -238,14 +343,21 @@ export class Importer {
 
   async #validateCategories(entries: Entry[]): Promise<void> {
     const required = new Map<string, { name: string; type: EntryType }>();
+    const incomplete = new Map<string, IncompleteMapping>();
 
     for (const { transaction, mapping } of entries) {
       if (mapping.ignore) continue;
       const { category: name, type } = translate(transaction, mapping, this.#settings);
-      // An income-only rule can match an expense, and the other way round.
-      const label = name || `none set on the "${mapping.vendor}" mapping`;
-      required.set(`${type}|${label}`, { name: label, type });
+
+      if (name) {
+        required.set(`${type}|${name}`, { name, type });
+      } else {
+        const rule_id = mapping.rule!.id;
+        incomplete.set(`${type}|${rule_id}`, { rule_id, vendor: mapping.vendor, type });
+      }
     }
+
+    if (incomplete.size > 0) throw new IncompleteMappingsError([...incomplete.values()]);
 
     const missing: { name: string; type: EntryType }[] = [];
     for (const category of required.values()) {
@@ -283,14 +395,16 @@ export class Importer {
       const account = String(entry.account ?? "");
       if (account && account !== this.#settings.toshl_account_id) continue;
 
+      const currency = strip(entry.currency?.code).toUpperCase() || ANY_CURRENCY;
+
       if (entry.tags?.length) {
-        entry.tags.forEach((tag) => add(tagKey(tag, entry.amount, entry.date)));
+        entry.tags.forEach((tag) => add(tagKey(tag, entry.amount, entry.date, currency)));
         continue;
       }
 
       // Entries made before tags were used are recognised by description.
       const vendor = [entry.desc, entry.description, entry.merchant?.name].find((value) => strip(value));
-      if (vendor) add(vendorKey(vendor, entry.amount, entry.date));
+      if (vendor) add(vendorKey(vendor, entry.amount, entry.date, currency));
     }
 
     return counts;
@@ -329,7 +443,8 @@ export function entryCurrency(transaction: Transaction, settings: Settings): str
   return strip(transaction.currency).toUpperCase() || settings.base_currency;
 }
 
-// Banks and Toshl can disagree by a day or two on the posting date.
+// Matching needs the exact date. The margin only guards against Toshl treating
+// the ends of the range differently.
 export function dateRange(transactions: Transaction[]): { from: string; to: string } {
   const dates = transactions.map((transaction) => parseIsoDate(transaction.date)!).sort();
   return { from: addDays(dates[0], -2), to: addDays(dates.at(-1)!, 2) };
@@ -351,19 +466,28 @@ function groupUnmapped(entries: Entry[]): UnmappedVendor[] {
 // Only the vendor tag counts. A shared reporting tag such as "market" must not
 // make two different shops look like the same purchase.
 function entryKeys(payload: EntryPayload, { mapping }: Entry): string[] {
-  const keys = [vendorKey(mapping.vendor, payload.amount, payload.date)];
-  if (payload.tags[0]) keys.unshift(tagKey(payload.tags[0], payload.amount, payload.date));
-  return keys;
+  const { amount, date, tags: [tag] } = payload;
+
+  return [payload.currency.code, ANY_CURRENCY].flatMap((currency) => [
+    ...(tag ? [tagKey(tag, amount, date, currency)] : []),
+    vendorKey(mapping.vendor, amount, date, currency),
+  ]);
 }
 
-function tagKey(tag: string, amount: number, date: string): string {
-  return ["tag", tag, amountKey(amount), date].join("|");
+function tagKey(tag: string, amount: number, date: string, currency: string): string {
+  return ["tag", tag, amountKey(amount), currency, date].join("|");
 }
 
-function vendorKey(vendor: string, amount: number, date: string): string {
-  return ["vendor", strip(vendor.toLowerCase()), amountKey(amount), date].join("|");
+function vendorKey(vendor: string, amount: number, date: string, currency: string): string {
+  return ["vendor", strip(vendor.toLowerCase()), amountKey(amount), currency, date].join("|");
 }
 
-function isRateLimit(error: unknown): boolean {
+// Toshl answered and did not save the entry. Anything else is unknown: the entry
+// may have been saved before the answer was lost.
+function isRefusal(error: unknown): boolean {
+  return error instanceof ToshlApiError && error.status >= 400 && error.status < 500;
+}
+
+function isRateLimit(error: unknown): error is ToshlApiError {
   return error instanceof ToshlApiError && error.status === 429;
 }

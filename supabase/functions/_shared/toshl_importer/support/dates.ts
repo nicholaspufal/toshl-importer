@@ -17,7 +17,7 @@ export function parseDayMonthYear(value: unknown): string | null {
   const match = String(value ?? "").trim().match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/);
   if (!match) return null;
 
-  const name = match[2].toLowerCase();
+  const name = match[2].toLowerCase().replace(/^sept$/, "sep");
   const month = MONTHS.findIndex((entry) => entry === name || entry.slice(0, 3) === name);
   return month < 0 ? null : isoDate(Number(match[3]), month + 1, Number(match[1]));
 }

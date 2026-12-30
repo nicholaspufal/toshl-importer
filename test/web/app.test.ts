@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { beforeEach, describe, test } from "node:test";
+import { beforeEach, describe, test, type TestContext } from "node:test";
 import { AppError } from "../../supabase/functions/_shared/services/errors.ts";
 import type { Preview } from "../../supabase/functions/_shared/services/import_workflow.ts";
 import { FakeToshlClient } from "../../supabase/functions/_shared/dev/fake_toshl_client.ts";
+import type { EntryPayload } from "../../supabase/functions/_shared/toshl_importer/models.ts";
+import { ToshlApiError } from "../../supabase/functions/_shared/toshl_importer/toshl_client.ts";
 import { categories, readFixture, SETTINGS } from "../support/helpers.ts";
 import { startApp } from "../support/app_harness.ts";
 
@@ -21,7 +23,7 @@ const withCategories = (...names: string[]) => {
 };
 const refresh = (preview: Preview, body = {}) => app.post(`/api/sessions/${preview.session_id}/refresh`, body);
 const approve = (preview: Preview, excluded_rows?: unknown) =>
-  app.post("/api/import", { session_id: preview.session_id, excluded_rows });
+  app.post("/api/import", { session_id: preview.session_id, fingerprint: preview.fingerprint, excluded_rows });
 const find = (preview: Preview, vendor: string) => preview.transactions.find((row) => row.vendor === vendor)!;
 
 beforeEach(async () => {
@@ -239,6 +241,24 @@ describe("mappings", () => {
   });
 });
 
+describe("vendors without Latin letters", () => {
+  test("are kept apart, and can be mapped and imported", async () => {
+    withCategories("Purchases");
+    const vendors = ["山田太郎", "鈴木花子", "山田 A", "鈴木 A", "12345678"];
+    const { body: preview } = await app.upload({
+      name: "names.json",
+      text: JSON.stringify(vendors.map((vendor) => ({ vendor, amount: 10, date: "2026-10-01" }))),
+    });
+    assert.deepEqual(preview.unmapped.map((group: { normalized: string }) => group.normalized).sort(), [...vendors].sort());
+
+    const rules = vendors.map((vendor) => ({ match: `^${vendor}$`, vendor, category: "Purchases", tags: [vendor] }));
+    await app.post("/api/mappings/bulk", { session_id: preview.session_id, rules });
+    const ready = (await refresh(preview)).body;
+    assert.deepEqual(ready.transactions.map((row: { vendor: string }) => row.vendor).sort(), [...vendors].sort());
+    assert.equal((await approve(ready)).body.created, vendors.length);
+  });
+});
+
 describe("cut date", () => {
   test("filters the preview and the import, and can be cleared", async () => {
     const preview = await app.preview("two-dates.json");
@@ -248,8 +268,8 @@ describe("cut date", () => {
     const cleared = (await refresh(preview, { cut_date: null })).body;
     assert.deepEqual([cleared.cut_date, cleared.filtered_out], [null, 0]);
 
-    await refresh(preview, { cut_date: "2026-10-15" });
-    assert.equal((await approve(preview)).body.created, 1);
+    const again = (await refresh(preview, { cut_date: "2026-10-15" })).body;
+    assert.equal((await approve(again)).body.created, 1);
     assert.deepEqual(app.state.toshl.created.map(({ date }) => date), ["2026-10-15"]);
   });
 
@@ -264,9 +284,9 @@ describe("cut date", () => {
     const filtered = (await refresh(preview, { cut_date: "2026-10-15" })).body;
     assert.deepEqual(filtered.transactions.map((row: { row_index: number }) => row.row_index), [0]);
 
-    assert.equal((await approve(preview, [0])).body.error, "no_transactions");
-    await refresh(preview, { cut_date: null });
-    assert.deepEqual((await approve(preview, [0])).body, { done: true, created: 1, skipped: 0, ignored: 0, excluded: 1 });
+    assert.equal((await approve(filtered, [0])).body.error, "no_transactions");
+    const cleared = (await refresh(preview, { cut_date: null })).body;
+    assert.deepEqual((await approve(cleared, [0])).body, { done: true, created: 1, skipped: 0, ignored: 0, excluded: 1 });
     assert.deepEqual(app.state.toshl.created.map(({ tags }) => tags[0]), ["Mock Games"]);
   });
 });
@@ -281,11 +301,12 @@ describe("import", () => {
     assert.deepEqual((await approve(again)).body, { done: true, created: 0, skipped: 6, ignored: 0, excluded: 0 });
   });
 
-  test("a finished session cannot be approved again, and its rows are gone", async () => {
+  test("approving a finished import again repeats its result, and its rows are gone", async () => {
     const preview = await app.preview("mapped-only.json");
-    await approve(preview);
+    const first = await approve(preview);
 
-    assert.equal((await approve(preview)).status, 404);
+    assert.deepEqual(await approve(preview), first);
+    assert.equal(app.state.toshl.created.length, 1);
     const rows = await app.db.asAdmin((query) => query("select canonical, toshl_snapshot from import_sessions"));
     assert.deepEqual(rows, [{ canonical: null, toshl_snapshot: null }]);
   });
@@ -354,7 +375,7 @@ describe("import", () => {
 
     assert.deepEqual([failed.status, failed.body.error], [502, "toshl_error"]);
     assert.equal(failed.body.details.created, 3);
-    assert.match(failed.body.message, /3 entries are already saved/);
+    assert.match(failed.body.message, /3 entries are already saved.*may have saved a few more/);
     assert.deepEqual((await app.json("GET", "/api/config")).body.interrupted, {
       session_id: preview.session_id,
       created: 3,
@@ -403,7 +424,10 @@ describe("progress", () => {
 
   test("an import streams how many entries are saved", async () => {
     const preview = await app.preview("amex.csv");
-    const lines = await app.stream("/api/import", { session_id: preview.session_id });
+    const lines = await app.stream("/api/import", {
+      session_id: preview.session_id,
+      fingerprint: preview.fingerprint,
+    });
 
     assert.deepEqual(
       lines.filter((line) => line.type === "import").map(({ created, total }) => [created, total]),
@@ -415,5 +439,330 @@ describe("progress", () => {
   test("a failure is the last line", async () => {
     const lines = await app.stream("/api/import", { session_id: "nope" });
     assert.deepEqual([lines.at(-1).type, lines.at(-1).status, lines.at(-1).error], ["error", 404, "session_not_found"]);
+  });
+});
+
+describe("what is approved is what is imported", () => {
+  const changed = async (preview: Preview) => {
+    const { status, body } = await approve(preview);
+    assert.deepEqual([status, body.error], [409, "preview_changed"]);
+    assert.deepEqual(app.state.toshl.created, []);
+  };
+
+  test("a cut date that changed behind the page stops the import", async (t) => {
+    const preview = (await refresh(await app.preview("two-dates.json"), { cut_date: "2026-10-15" })).body;
+    await app.db.asAdmin((query) => query("update import_sessions set toshl_snapshot = null"));
+    t.mock.method(app.state.toshl, "categories", () => Promise.reject(new ToshlApiError("Toshl is down", 503)));
+    assert.equal((await refresh(preview, { cut_date: null })).status, 502);
+    t.mock.restoreAll();
+
+    await changed(preview);
+    const current = (await refresh(preview)).body;
+    assert.equal((await approve(current)).body.created, 2);
+  });
+
+  test("a mapping or setting that changed behind the page stops the import", async () => {
+    const preview = await app.preview("mapped-only.json");
+    const [rule] = (await app.mappings.rules()).filter(({ vendor }) => vendor === "Pet Shop");
+    await app.mappings.update(rule.id, { ...rule, category: "Bill" });
+    await changed(preview);
+
+    const current = (await refresh(preview)).body;
+    await app.settings.save({ ...SETTINGS, toshl_account_id: "42" });
+    await changed(current);
+  });
+
+  test("a request that does not say what was approved is refused", async () => {
+    await changed({ ...(await app.preview("mapped-only.json")), fingerprint: "" });
+  });
+
+  test("excluding one of two identical rows leaves the other as shown", async () => {
+    await approve(await app.preview("duplicates.json"), [1]);
+    const preview = await app.preview("duplicates.json");
+    assert.deepEqual(preview.transactions.map(({ status }) => status), ["skip", "create"]);
+
+    const { body } = await approve(preview, [0]);
+    assert.deepEqual([body.created, body.skipped, body.excluded], [1, 0, 1]);
+    assert.equal(app.state.toshl.created.length, 2);
+  });
+});
+
+describe("resuming", () => {
+  test("excluding a row that is already saved does not lose an identical one", async () => {
+    const row = { vendor: "PET SHOP", amount: 5, date: "2026-10-01" };
+    const { body: preview } = await app.upload({ name: "five.json", text: JSON.stringify(Array(5).fill(row)) });
+    Object.assign(app.state.toshl.behaviour, { failAfter: 4, failWrites: 1, failStatus: 400 });
+    assert.equal((await approve(preview)).body.details.created, 4);
+
+    const resumed = (await refresh(preview)).body;
+    assert.deepEqual(resumed.stats.to_create, 1);
+    assert.equal((await approve(resumed, [resumed.created_rows[0]])).body.done, true);
+    assert.equal(app.state.toshl.created.length, 5);
+  });
+
+  test("a failure after the last entry is saved does not create anything twice", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const preview = await app.preview("mapped-only.json");
+    const alter = (change: string) =>
+      app.db.asAdmin((query) => query(`alter table public.import_sessions ${change}`));
+
+    await alter("add constraint cannot_finish check (status <> 'done')");
+    try {
+      assert.equal((await approve(preview)).status, 500);
+    } finally {
+      await alter("drop constraint cannot_finish");
+    }
+
+    assert.deepEqual((await approve(preview)).body, { done: true, created: 1, skipped: 0, ignored: 0, excluded: 0 });
+    assert.equal(app.state.toshl.created.length, 1);
+  });
+
+  test("a preview after a crash knows what the crashed import saved", async (t) => {
+    const preview = await app.preview("mapped-only.json");
+    const { toshl } = app.state;
+    const createEntry = toshl.createEntry.bind(toshl);
+    t.mock.method(toshl, "createEntry", async (entry: EntryPayload) => {
+      await createEntry(entry);
+      // Nothing after this reaches the session, as when the function is killed.
+      await app.db.asAdmin((query) => query("update import_sessions set lease_id = null"));
+      throw new Error("killed");
+    });
+    t.mock.method(console, "error", () => {});
+    await approve(preview);
+    t.mock.restoreAll();
+
+    const { stats } = (await refresh(preview)).body;
+    assert.deepEqual([stats.to_create, stats.skipped], [0, 1]);
+  });
+
+  test("a pass that lost its slot stops, and the next one finishes without repeats", async (t) => {
+    const preview = await app.preview("amex.csv");
+    const { toshl } = app.state;
+    const createEntry = toshl.createEntry.bind(toshl);
+    t.mock.method(toshl, "createEntry", async (entry: EntryPayload) => {
+      await app.db.asAdmin((query) =>
+        query("update import_sessions set lease_id = gen_random_uuid(), lease_until = now() - interval '1 second'"));
+      return await createEntry(entry);
+    });
+
+    assert.equal((await approve(preview)).body.error, "import_in_progress");
+    assert.equal(toshl.created.length, 4);
+
+    t.mock.restoreAll();
+    assert.equal((await approve(preview)).body.created, 6);
+    assert.equal(toshl.created.length, 6);
+  });
+});
+
+// Every way a write can end, combined with identical rows. Whatever happens, a
+// retry must leave exactly the entries the user asked for.
+describe("retrying with identical rows", () => {
+  const PURCHASE = { vendor: "PET SHOP", amount: 5, date: "2026-10-01" };
+  const upload = async () =>
+    (await app.upload({ name: "same.json", text: JSON.stringify([PURCHASE, PURCHASE]) })).body as Preview;
+
+  type Ending = "saved without an answer" | "lost before Toshl" | "refused" | "saved but not recorded";
+  const endings: Ending[] = ["saved without an answer", "lost before Toshl", "refused", "saved but not recorded"];
+
+  const failOnce = async (t: TestContext, ending: Ending, attempt: () => Promise<unknown>) => {
+    const { toshl } = app.state;
+    const createEntry = toshl.createEntry.bind(toshl);
+    t.mock.method(console, "error", () => {});
+    t.mock.method(toshl, "createEntry", async (entry: EntryPayload) => {
+      if (ending === "refused") throw new ToshlApiError("refused", 400);
+      if (ending === "lost before Toshl") throw new ToshlApiError("Could not reach Toshl", 0);
+      await createEntry(entry);
+      if (ending === "saved without an answer") throw new ToshlApiError("Toshl took too long to answer", 0);
+      await app.db.asAdmin((query) => query("alter table import_sessions add constraint broken check (created_rows = '{}') not valid"));
+    });
+    await attempt();
+    t.mock.restoreAll();
+    await app.db.asAdmin((query) => query("alter table import_sessions drop constraint if exists broken"));
+  };
+
+  for (const ending of endings) {
+    for (const alreadyInToshl of [0, 1]) {
+      test(`${ending}, with ${alreadyInToshl} already in Toshl and the first row excluded`, async (t) => {
+        if (alreadyInToshl === 1) {
+          const { body } = await app.upload({ name: "one.json", text: JSON.stringify([PURCHASE]) });
+          await approve(body);
+        }
+        const { toshl } = app.state;
+        const preview = await upload();
+        const wanted = toshl.created.length + (preview.transactions[1].status === "create" ? 1 : 0);
+
+        await failOnce(t, ending, async () => assert.notEqual((await approve(preview, [0])).status, 200));
+        const saved = toshl.created.length > alreadyInToshl;
+        const interrupted = (await app.json("GET", "/api/config")).body.interrupted;
+        assert.equal(interrupted !== null, ending !== "refused", "the resume banner");
+
+        const { status, body } = await approve(preview, [0]);
+        assert.equal(status, 200);
+        assert.equal(toshl.created.length, wanted, saved ? "nothing is repeated" : "nothing is lost");
+        assert.deepEqual([body.created, body.excluded], [1, 1]);
+      });
+    }
+  }
+
+  test("a row that was lost and then excluded does not claim the entry of its twin", async (t) => {
+    const preview = await upload();
+    // Neither row reaches Toshl. The user then leaves out the first one.
+    await failOnce(t, "lost before Toshl", () => approve(preview));
+    await failOnce(t, "saved without an answer", () => approve(preview, [0]));
+    assert.equal(app.state.toshl.created.length, 1);
+
+    assert.deepEqual((await approve(preview, [0])).body, { done: true, created: 1, skipped: 0, ignored: 0, excluded: 1 });
+    assert.equal(app.state.toshl.created.length, 1);
+  });
+
+  test("a mixed group reports the write without an answer", async (t) => {
+    const preview = await upload();
+    const { toshl } = app.state;
+    const createEntry = toshl.createEntry.bind(toshl);
+    let calls = 0;
+    t.mock.method(toshl, "createEntry", async (entry: EntryPayload) => {
+      if (++calls === 1) throw new ToshlApiError("refused", 400);
+      await createEntry(entry);
+      throw new ToshlApiError("Toshl took too long to answer", 0);
+    });
+
+    assert.match((await approve(preview)).body.message, /may have saved/);
+    t.mock.restoreAll();
+    assert.equal((await approve(preview)).body.created, 2);
+    assert.equal(toshl.created.length, 2);
+  });
+});
+
+describe("changes between a failed import and its retry", () => {
+  const timeOutAfterSaving = async (t: TestContext, preview: Preview) => {
+    const { toshl } = app.state;
+    const createEntry = toshl.createEntry.bind(toshl);
+    t.mock.method(toshl, "createEntry", async (entry: EntryPayload) => {
+      await createEntry(entry);
+      throw new ToshlApiError("Toshl took too long to answer", 0);
+    });
+    assert.equal((await approve(preview)).status, 502);
+    t.mock.restoreAll();
+  };
+
+  test("another vendor tag does not make a saved entry look new", async (t) => {
+    const preview = await app.preview("mapped-only.json");
+    await timeOutAfterSaving(t, preview);
+
+    const [rule] = (await app.mappings.rules()).filter(({ vendor }) => vendor === "Pet Shop");
+    await app.mappings.update(rule.id, { ...rule, tags: ["animals", "pet"] });
+    const current = (await refresh(preview)).body;
+    assert.equal(current.stats.to_create, 0);
+    assert.equal((await approve(current)).body.created, 1);
+    assert.equal(app.state.toshl.created.length, 1);
+  });
+
+  test("another Toshl account starts without the duplicates of the old one", async () => {
+    const [first, second] = [5, 6].map((amount) => ({ vendor: "PET SHOP", amount, date: "2026-10-01" }));
+    const upload = async (rows: object[]) =>
+      (await app.upload({ name: "rows.json", text: JSON.stringify(rows) })).body as Preview;
+    await approve(await upload([first]));
+
+    const preview = await upload([first, second]);
+    Object.assign(app.state.toshl.behaviour, { failWrites: 1, failStatus: 400 });
+    assert.equal((await approve(preview)).status, 502);
+
+    await app.settings.save({ ...SETTINGS, toshl_account_id: "42" });
+    const current = (await refresh(preview)).body;
+    assert.equal(current.stats.to_create, 2);
+    assert.equal((await approve(current)).body.created, 2);
+  });
+});
+
+describe("a finished or changed import", () => {
+  test("opening a finished import returns its result", async () => {
+    const preview = await app.preview("mapped-only.json");
+    const { body: summary } = await approve(preview);
+    const { status, body } = await refresh(preview, { reload: true });
+
+    assert.deepEqual([status, body.error, body.details], [409, "import_finished", summary]);
+  });
+
+  test("a change after a partial import does not claim that nothing was imported", async () => {
+    const preview = await app.preview("amex.csv");
+    Object.assign(app.state.toshl.behaviour, { failAfter: 4, failWrites: 1, failStatus: 400 });
+    await approve(preview);
+    await app.settings.save({ ...SETTINGS, refund_category: "Other" });
+
+    const { body } = await approve(preview);
+    assert.equal(body.error, "preview_changed");
+    assert.match(body.message, /\d entries are already saved/);
+    assert.doesNotMatch(body.message, /nothing was imported|Retry/);
+  });
+});
+
+describe("uncertain results", () => {
+  test("a timeout while reading does not suggest that something was saved", async (t) => {
+    const preview = await app.preview("mapped-only.json");
+    t.mock.method(app.state.toshl, "entries", () => Promise.reject(new ToshlApiError("Toshl took too long to answer", 0)));
+
+    assert.match((await approve(preview)).body.message, /Nothing was saved/);
+    assert.equal((await app.json("GET", "/api/config")).body.interrupted, null);
+  });
+
+  test("a write without an answer is reported as possibly saved, and not repeated", async (t) => {
+    const preview = await app.preview("mapped-only.json");
+    const { toshl } = app.state;
+    const createEntry = toshl.createEntry.bind(toshl);
+    t.mock.method(toshl, "createEntry", async (entry: EntryPayload) => {
+      await createEntry(entry);
+      throw new ToshlApiError("Toshl took too long to answer", 0);
+    });
+
+    const { body } = await approve(preview);
+    assert.match(body.message, /may have saved some entries/);
+    assert.doesNotMatch(body.message, /Nothing was saved/);
+    assert.equal((await app.json("GET", "/api/config")).body.interrupted.session_id, preview.session_id);
+
+    t.mock.restoreAll();
+    assert.equal((await approve(preview)).body.created, 1);
+    assert.equal(toshl.created.length, 1);
+  });
+
+  test("a clear refusal says that nothing was saved", async () => {
+    const preview = await app.preview("mapped-only.json");
+    Object.assign(app.state.toshl.behaviour, { failWrites: 1, failStatus: 400 });
+
+    assert.match((await approve(preview)).body.message, /Nothing was saved/);
+    assert.equal((await app.json("GET", "/api/config")).body.interrupted, null);
+  });
+});
+
+describe("vendors that both take and send money", () => {
+  const FRIEND = [
+    { vendor: "SAMPLE FRIEND", amount: 20, date: "2026-10-02" },
+    { vendor: "SAMPLE FRIEND", amount: -30, date: "2026-10-01" },
+  ];
+  const upload = async () =>
+    (await app.upload({ name: "friend.json", text: JSON.stringify(FRIEND) })).body as Preview;
+
+  test("an income-only mapping is reported as incomplete and can be completed", async () => {
+    await app.mappings.createMany([
+      { match: "^SAMPLE FRIEND$", vendor: "Friend", income_category: "Other", tags: ["friend"] },
+    ]);
+    const preview = await upload();
+    const { rule_id } = preview.transactions[0].mapping!;
+
+    assert.equal(preview.status, "incomplete_mappings");
+    assert.deepEqual(preview.incomplete_mappings, [{ rule_id, vendor: "Friend", type: "expense" }]);
+    assert.deepEqual(preview.missing_categories, []);
+
+    const { body } = await app.post("/api/mappings", {
+      session_id: preview.session_id,
+      rule_id,
+      vendor: "Friend",
+      category: "Bill",
+      income_category: "Other",
+      tags: ["friend"],
+    });
+    assert.deepEqual([body.status, body.transactions.map((row: { category: string }) => row.category)], [
+      "ready",
+      ["Bill", "Other"],
+    ]);
   });
 });

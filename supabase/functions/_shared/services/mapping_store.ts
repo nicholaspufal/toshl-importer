@@ -89,15 +89,18 @@ export class MappingStore {
 
       const input = toRuleInput(entry);
       const tags = new TagCasing(existing.flatMap((candidate) => candidate.tags)).apply(input.tags);
-      const updated = { ...input, tags, match: rule.match, ignore: false };
-      const problem = ruleProblem(updated);
+      const updated = { ...input, tags, match: input.match || rule.match, ignore: false };
+      const problem = ruleProblem(updated) ??
+        (existing.some((other) => other.id !== id && other.match === updated.match)
+          ? "Another mapping already uses this match pattern"
+          : null);
       if (problem) throw new AppError("invalid_mapping", problem);
 
       await query(
         `update public.vendor_rules
-         set vendor = $2, category = $3, income_category = $4, tags = ${TEXT_ARRAY("$5")}
+         set vendor = $2, category = $3, income_category = $4, tags = ${TEXT_ARRAY("$5")}, match = $6
          where id = $1::text::uuid`,
-        [id, updated.vendor, updated.category, updated.income_category, JSON.stringify(tags)],
+        [id, updated.vendor, updated.category, updated.income_category, JSON.stringify(tags), updated.match],
       );
       return { ...updated, id };
     });

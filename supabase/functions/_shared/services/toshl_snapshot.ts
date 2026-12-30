@@ -48,6 +48,7 @@ export async function loadSnapshot(
         tags: entry.tags,
         desc: entry.desc || entry.description || entry.merchant?.name,
         account: entry.account,
+        currency: entry.currency?.code ? { code: entry.currency.code } : undefined,
       })),
     rates,
   };

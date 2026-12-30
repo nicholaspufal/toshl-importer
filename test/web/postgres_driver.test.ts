@@ -58,16 +58,34 @@ test("sessions", async () => {
   const claimed = await sessions.claim(id, [2, 0]);
   assert.deepEqual([claimed.canonical, claimed.cut_date, claimed.excluded_rows], [canonical, "2026-10-15", [2, 0]]);
 
-  await sessions.recordCreated(id, [1, 3]);
-  await sessions.recordCreated(id, [4]);
+  await sessions.beginWrites(id, claimed.lease_id, [1, 3, 4, 5].map((row) => ({ row, tag: `tag ${row}` })));
+  await sessions.beginWrites(id, claimed.lease_id, [{ row: 6, tag: "it's" }, { row: 9 }, { row: 10 }]);
+  await sessions.recordCheck(id, claimed.lease_id, { matched: [{ row: 7, tag: "first" }], confirmed: [9], missing: [10] });
+  await sessions.recordCheck(id, claimed.lease_id, {
+    matched: [{ row: 7, tag: "later" }, { row: 8 }],
+    confirmed: [],
+    missing: [],
+  });
+  await sessions.recordAnswers(id, { created: [1, 3], refused: [5] });
+  await sessions.recordAnswers(id, { created: [4], refused: [] });
   await assert.rejects(sessions.claim(id, []), /already running/);
   await assert.rejects(sessions.claim(await sessions.create(canonical, []), []), /already running/);
-  await sessions.release(id);
-  assert.deepEqual((await sessions.read(id)).created_rows, [1, 3, 4]);
-  assert.deepEqual(await sessions.interrupted(), { session_id: id, created: 3 });
+  await sessions.release(id, claimed.lease_id);
+  const { created_rows, matched_rows, unconfirmed_rows, entry_tags } = await sessions.read(id);
+  assert.deepEqual([created_rows, matched_rows, unconfirmed_rows], [[1, 3, 4, 9], [7, 8], [6]]);
+  assert.deepEqual([entry_tags[1], entry_tags[6], entry_tags[7]], ["tag 1", "it's", "first"]);
+  assert.deepEqual(await sessions.interrupted(), { session_id: id, created: 4 });
 
-  await sessions.finish(id);
-  await assert.rejects(sessions.read(id), /not found/);
+  // An older pass can neither act for the current one nor end it.
+  const current = await sessions.claim(id, []);
+  await assert.rejects(sessions.beginWrites(id, claimed.lease_id, []), /already running/);
+  await sessions.release(id, claimed.lease_id);
+  await sessions.beginWrites(id, current.lease_id, []);
+
+  const summary = { done: true, created: 3, skipped: 1, ignored: 0, excluded: 2 };
+  await sessions.finish(id, current.lease_id, summary);
+  assert.deepEqual(await sessions.summary(id), summary);
+  await assert.rejects(sessions.read(id), /already finished/);
 });
 
 test("row-level security and error codes", async () => {

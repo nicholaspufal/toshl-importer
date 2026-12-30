@@ -36,14 +36,16 @@ Paths below are relative to `supabase/functions/_shared/`. See `docs/architectur
 - Mappings are data. They live in the database, and move in and out with `yarn config:export` and `yarn config:import`.
   Never put a real one in the code, the example config or a fixture.
 - Rules match the normalized vendor (`toshl_importer/vendor_normalizer.ts`: uppercase, punctuation to spaces, runs of
-  four or more digits removed). Write patterns against that form. The first matching rule wins.
+  four or more digits removed; letters of other alphabets stay). Write patterns against that form. The first matching rule wins.
+- Anchor a new pattern (`^NAME$`) unless it is meant to cover several vendors. An unanchored one also matches longer names.
+- A rule may have an expense category, an income category, or both. Without an income category, money in is a refund.
 - The first tag is the vendor tag. The tags after it are type or reporting tags, such as `market`, `coffee` or `taxi`.
 - New tags are lowercase. Existing tags keep their casing.
 - Keep shared reporting tags consistent across categories, for example `market` on every shop that sells groceries.
 - Owner tags are only added to income, never to expenses. A salary rule should carry the owner's tag and nothing else.
 - A refund from an expense vendor uses the refund category and the vendor tag, not the type tags. It may also get the
   owner tag.
-- Duplicate detection compares vendor tag, amount and date, and counts matches. Owner tags do not take part. Identical
+- Duplicate detection compares vendor tag, amount, currency and date, and counts matches. Owner tags do not take part. Identical
   lines beyond the existing count are created. Changing a rule's first tag makes older entries look new.
 
 ## Source adapters
@@ -69,6 +71,19 @@ Paths below are relative to `supabase/functions/_shared/`. See `docs/architectur
 - Every entry goes to the Toshl account in the settings.
 - An entry in the base currency is sent with rate 1. A foreign entry is sent with its currency code only, and Toshl
   applies the rate of that date.
+
+## Every bug gets a test
+
+- Reproduce a bug with a failing test before fixing it. If the fix came first, run the new test against the old code and
+  confirm that it fails there.
+- Test it where the user would meet it. A bug in the page needs a browser test, even when the cause is in the API.
+- Then look for its siblings: the same mistake elsewhere, the other ways to reach it, and what happens when each step
+  fails, answers late, or runs twice. Add tests for the gaps you find.
+- A bug that affects what is written to Toshl also needs a test that counts the entries afterwards. If it came from a
+  combination of events, make sure `test/web/import_failures.test.ts` can produce that combination.
+- After changing the importer or the import session, run that test with other seeds and more runs than usual. The top of
+  the file shows how. Rare combinations have only shown up after thousands of runs.
+- In the summary or pull request, name the test that covers each fix. Say so plainly if something could not be tested.
 
 ## Tests
 

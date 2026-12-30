@@ -33,7 +33,7 @@ export function supabaseAuth(
       signal: AbortSignal.timeout(10_000),
     });
 
-    if (response.status >= 500) {
+    if (response.status >= 500 || response.status === 429) {
       throw new AppError("auth_unavailable", "Sign-in is unavailable. Try again shortly.", 503);
     }
     if (!response.ok) signIn();

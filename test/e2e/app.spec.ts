@@ -200,6 +200,7 @@ test.describe("signed in", () => {
 
     await expect(page.locator("#bulk-error")).toHaveText("No mappings were saved.");
     await expect(cafe.locator(".staged-error")).toHaveText("This one is wrong");
+    await expect(page.locator("#approve-note")).not.toContainText("out of date");
     await expect(cafe.locator(".staged-summary")).toBeVisible();
   });
 
@@ -321,4 +322,267 @@ test("a lost connection explains what to do", async ({ page }) => {
   await page.unroute(/\/api\/import$/);
   await page.getByRole("button", { name: "Retry" }).click();
   await expect(complete(page)).toBeVisible();
+});
+
+test.describe("answers that fail or arrive late", () => {
+  test.beforeEach(async ({ page }) => {
+    await reset(page);
+    await signIn(page);
+  });
+
+  test("a failed cut date change blocks approval until the preview is refreshed", async ({ page }) => {
+    await review(page, "two-purchases.csv");
+    await page.locator("#cut-date").fill("2026-11-13");
+    await expect(page.locator("#txn-body tr")).toHaveCount(1);
+
+    // The server makes the change, but its answer never arrives.
+    await page.route(/\/refresh$/, async (route) => {
+      await route.fetch();
+      await route.abort();
+    });
+    await page.locator("#cut-date-clear").click();
+    await expect(page.locator("#approve-note")).toContainText("may be out of date");
+    await expect(page.locator("#approve-btn")).toBeDisabled();
+
+    await page.unroute(/\/refresh$/);
+    await page.getByRole("button", { name: "Refresh preview" }).click();
+    await expect(page.locator("#txn-body tr")).toHaveCount(2);
+    await expect(page.locator("#approve-btn")).toBeEnabled();
+  });
+
+  test("a preview that changed elsewhere is not imported", async ({ page }) => {
+    await review(page, "amex.csv");
+    const api = "/functions/v1/api/settings";
+    const headers = { authorization: "Bearer local-access" };
+    const settings = await (await page.request.get(api, { headers })).json();
+    await page.request.put(api, { headers, data: { ...settings, toshl_account_id: "42" } });
+
+    await approve(page);
+    await expect(page.locator("#import-error")).toContainText("Nothing was saved");
+    await expect(page.getByRole("button", { name: "Retry" })).toBeHidden();
+    await page.getByRole("button", { name: "Back to review" }).click();
+    await expect(page.locator("#approve-btn")).toBeEnabled();
+    await approve(page);
+    await expect(complete(page)).toBeVisible();
+  });
+
+  test("a late answer does not replace a newer upload", async ({ page }) => {
+    await review(page, "two-purchases.csv");
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(/\/refresh$/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.locator("#cut-date").fill("2026-11-13");
+
+    await page.getByRole("button", { name: "Back to upload" }).click();
+    await page.getByRole("button", { name: "Clear", exact: true }).click();
+    await review(page, "amex.csv");
+    await page.locator("#txn-body tr").first().getByRole("button", { name: /Exclude/ }).click();
+
+    const answered = page.waitForResponse(/\/refresh$/);
+    release();
+    await (await answered).finished();
+    await page.waitForTimeout(200);
+    await expect(page.locator("#preview-files")).toContainText("amex.csv");
+    await expect(page.locator("#mapped-summary")).toContainText("1 excluded");
+  });
+
+  test("a late mapping save does not replace a newer upload", async ({ page }) => {
+    await review(page, "unmapped-progress.json");
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(/\/api\/mappings\/bulk$/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await card(page, "SAMPLE PROGRESS CAFE").getByRole("button", { name: "Stage mapping" }).click();
+    await page.getByRole("button", { name: "Save all mappings" }).click();
+
+    await page.getByRole("button", { name: "Back to upload" }).click();
+    await page.getByRole("button", { name: "Clear", exact: true }).click();
+    await review(page, "amex.csv");
+
+    const answered = page.waitForResponse(/\/refresh$/);
+    release();
+    await (await answered).finished();
+    await page.waitForTimeout(200);
+    await expect(page.locator("#preview-files")).toContainText("amex.csv");
+    await expect(page.locator("#needs-mapping-section")).toBeHidden();
+    await expect(page.locator("#approve-btn")).toBeEnabled();
+  });
+
+  test("a mapping edit that fails halfway blocks approval until a refresh", async ({ page }) => {
+    await review(page, "amex.csv");
+    await page.route(/\/api\/mappings$/, async (route) => {
+      await route.fetch();
+      await route.fulfill({ status: 502, json: { error: "toshl_error", message: "Toshl is down" } });
+    });
+    await page.getByRole("button", { name: "Edit mapping for Test Grocer" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Canonical vendor").fill("Better Grocer");
+    await dialog.getByRole("button", { name: "Save mapping" }).click();
+    await expect(dialog.locator(".form-error")).toHaveText("Toshl is down");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+
+    await expect(page.locator("#approve-btn")).toBeDisabled();
+    await page.getByRole("button", { name: "Refresh preview" }).click();
+    await expect(page.locator("#txn-body")).toContainText("Better Grocer");
+    await expect(page.locator("#approve-btn")).toBeEnabled();
+  });
+
+  test("a finished import whose answer was lost still shows its result", async ({ page }) => {
+    await review(page, "amex.csv");
+    await page.route(/\/api\/import$/, async (route) => {
+      await route.fetch();
+      await route.abort();
+    });
+    await approve(page);
+    await page.getByRole("button", { name: "Back to review" }).click();
+    await expect(complete(page)).toBeVisible();
+    await expect(page.locator("#stat-created")).toHaveText("6");
+  });
+
+  test("losing the session during an upload returns to that upload", async ({ page }) => {
+    await review(page, "two-purchases.csv");
+    await page.getByRole("button", { name: "Back to upload" }).click();
+    await page.getByRole("button", { name: "Clear", exact: true }).click();
+    await page.locator("#file-input").setInputFiles(fixture("amex.csv"));
+    await page.route(/\/api\/preview$/, (route) => route.fulfill({ status: 401, json: {} }));
+    await page.getByRole("button", { name: "Review statements" }).click();
+    await expect(page.locator("#view-login")).toBeVisible();
+
+    await page.unroute(/\/api\/preview$/);
+    await page.getByLabel("Email").fill("dev@example.com");
+    await page.getByLabel("Password").fill("local");
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.locator("#view-upload")).toBeVisible();
+    await expect(page.locator("#file-list")).toContainText("amex.csv");
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.locator("#settings-back").click();
+    await expect(page.locator("#view-upload")).toBeVisible();
+  });
+
+  test("a review survives a visit to settings, also when the session is lost there", async ({ page }) => {
+    await review(page, "unmapped-progress.json");
+    await card(page, "SAMPLE PROGRESS CAFE").getByRole("button", { name: "Stage mapping" }).click();
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.locator("#settings-btn")).toBeHidden();
+
+    await page.route(/\/api\/settings$/, (route) => route.fulfill({ status: 401, json: {} }));
+    await page.getByRole("button", { name: "Save settings" }).click();
+    await page.unroute(/\/api\/settings$/);
+    await page.getByLabel("Email").fill("dev@example.com");
+    await page.getByLabel("Password").fill("local");
+    await page.getByRole("button", { name: "Sign in" }).click();
+
+    await page.locator("#settings-back").click();
+    await expect(page.locator(".staged-summary")).toBeVisible();
+  });
+
+  test("losing the session right after saving settings does not open an empty review", async ({ page }) => {
+    await review(page, "amex.csv");
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.route(/\/api\/config$/, (route) => route.fulfill({ status: 401, json: {} }));
+    await page.getByRole("button", { name: "Save settings" }).click();
+    await expect(page.locator("#view-login")).toBeVisible();
+    await page.unroute(/\/api\/config$/);
+    await page.getByLabel("Email").fill("dev@example.com");
+    await page.getByLabel("Password").fill("local");
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(page.locator("#view-preview")).toBeHidden();
+    await expect(page.locator("#settings-btn")).toBeVisible();
+    await expect(page.locator("#view-upload")).toBeVisible();
+  });
+
+  test("a mapping edit on an import that finished elsewhere does not claim to be saved", async ({ page }) => {
+    await review(page, "amex.csv");
+    const details = { done: true, created: 6, skipped: 0, ignored: 0, excluded: 0 };
+    await page.route(/\/api\/mappings$/, (route) =>
+      route.fulfill({ status: 409, json: { error: "import_finished", message: "Finished", details } }));
+    await page.getByRole("button", { name: "Edit mapping for Test Grocer" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Save mapping" }).click();
+    await expect(complete(page)).toBeVisible();
+    await expect(page.getByRole("dialog")).toBeHidden();
+    await expect(page.locator("#toast")).not.toContainText("Mapping updated");
+  });
+
+  test("losing the session while saving settings asks to sign in", async ({ page }) => {
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.route(/\/api\/settings$/, (route) => route.fulfill({ status: 401, json: {} }));
+    await page.getByRole("button", { name: "Save settings" }).click();
+    await expect(page.locator("#view-login")).toBeVisible();
+    await expect(page.locator("#login-error")).toContainText("Sign in again");
+  });
+
+  test("signing in again keeps staged mappings", async ({ page }) => {
+    await review(page, "unmapped-progress.json");
+    const cafe = card(page, "SAMPLE PROGRESS CAFE");
+    await cafe.getByRole("button", { name: "Stage mapping" }).click();
+    await page.route(/\/api\/mappings\/bulk$/, (route) => route.fulfill({ status: 401, json: {} }));
+    await page.getByRole("button", { name: "Save all mappings" }).click();
+    await expect(page.locator("#login-error")).toContainText("Sign in again");
+
+    await page.unroute(/\/api\/mappings\/bulk$/);
+    await page.getByLabel("Email").fill("dev@example.com");
+    await page.getByLabel("Password").fill("local");
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await expect(cafe.locator(".staged-summary")).toBeVisible();
+    await page.getByRole("button", { name: "Save all mappings" }).click();
+    await expect(page.locator(".unmapped-card")).toHaveCount(1);
+  });
+});
+
+test("a new mapping matches only its own vendor unless the pattern is changed", async ({ page }) => {
+  await reset(page);
+  await signIn(page);
+  const upload = async (name: string, vendors: string[]) => {
+    const rows = vendors.map((vendor, index) => ({ vendor, amount: 10 + index, date: "2026-10-01" }));
+    await page.locator("#file-input").setInputFiles({
+      name,
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify(rows)),
+    });
+    await page.getByRole("button", { name: "Review statements" }).click();
+    await expect(page.locator("#view-preview")).toBeVisible();
+  };
+  await upload("rides.json", ["RIDE", "RIDE MEALS"]);
+
+  const ride = page.locator(".unmapped-card").filter({ has: page.getByText("RIDE", { exact: true }) });
+  const pattern = ride.getByLabel("Match pattern");
+  await expect(pattern).toHaveValue("^RIDE$");
+  await pattern.fill("SOMETHING ELSE");
+  await ride.getByRole("button", { name: "Stage mapping" }).click();
+  await expect(ride.locator(".form-error")).toContainText('must match "RIDE"');
+
+  await pattern.fill("^RIDE$");
+  await ride.getByRole("button", { name: "Stage mapping" }).click();
+  await page.getByRole("button", { name: "Save all mappings" }).click();
+  await expect(page.locator(".unmapped-card")).toHaveCount(1);
+  await expect(page.locator(".unmapped-title")).toHaveText("RIDE MEALS");
+});
+
+test("a person who both pays and is paid can be mapped", async ({ page }) => {
+  await reset(page);
+  await signIn(page);
+  const statement = [
+    "date,transaction,description,amount,balance,currency",
+    "2026-08-02,E_TRFIN,Sample Friend,30.00,1.00,CAD",
+    "2026-08-01,E_TRFOUT,Sample Friend,-20.00,1.00,CAD",
+  ].join("\n");
+  await page.locator("#file-input").setInputFiles({
+    name: "Alex-august.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(statement),
+  });
+  await page.getByRole("button", { name: "Review statements" }).click();
+
+  const friend = card(page, "SAMPLE FRIEND");
+  await expect(friend.getByLabel("Expense category")).toBeVisible();
+  await friend.getByLabel("Income category").selectOption("Other");
+  await friend.getByRole("button", { name: "Stage mapping" }).click();
+  await page.getByRole("button", { name: "Save all mappings" }).click();
+  await expect(page.locator("#mapped-summary")).toContainText("2 to create");
+  await expect(page.locator("#txn-body")).toContainText("Other");
 });

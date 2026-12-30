@@ -42,6 +42,10 @@ export. Duplicates are checked against Toshl, not between files.
 - Drafts are lost when the page is reloaded.
 - The first tag stands for the vendor, and duplicate checks use it. Changing it on an existing mapping makes older
   entries look new.
+- A new mapping matches exactly the vendor it was made for. To cover several, change its match pattern, a regular
+  expression. `^RIDE` matches everything that starts with "RIDE".
+- A vendor that both takes and sends money, such as a friend in your chequing account, can have an expense and an income
+  category. Without an income category, money coming in is a refund.
 - New tags become lowercase. Tags that already exist keep their casing.
 
 ## Cut date and exclusions
@@ -49,8 +53,13 @@ export. Duplicates are checked against Toshl, not between files.
 - The cut date is inclusive: transactions on that day are kept.
 - Excluded rows stay visible, and are left out of the totals and the import. They survive a cut date or mapping change.
 
+## If something changed
+
+An import is refused if the cut date, a mapping or a setting changed after the preview you approved. If a change fails
+halfway, the page asks you to refresh the preview before you can approve it.
+
 ## If an import stops
 
 Press **Retry**, or come back later and press **Resume** on the first page. Entries that were already saved are not
-created again. An unfinished import can be resumed for 24 hours. After that, upload the statement again; saved entries are
+created again. An unfinished import can be resumed for 24 hours after its upload. After that, upload the statement again; saved entries are
 skipped as duplicates.

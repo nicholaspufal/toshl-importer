@@ -37,6 +37,13 @@ export class SettingsStore {
     const encrypted = token ? await this.#cipher.encrypt(token) : null;
 
     await this.#db.asUser(this.#userId, async (query) => {
+      // What an unfinished import found in one account says nothing about
+      // another.
+      await query(
+        `update public.import_sessions set matched_rows = '{}'
+         where not exists (select 1 from public.settings where toshl_account_id = $1)`,
+        [settings.toshl_account_id],
+      );
       await query(
         `insert into public.settings as current
            (user_id, toshl_token_encrypted, toshl_account_id, base_currency, refund_category, salary_minimum, owners)
