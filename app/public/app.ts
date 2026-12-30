@@ -1,13 +1,13 @@
 import { api, ApiError, type ImportSummary, type Preview, type PreviewTransaction, type Progress } from "./lib/api.ts";
 import { $, button, el, plural, setBusy, setMessage } from "./lib/dom.ts";
 import { formatAmount, formatDate, formatFileSize, formatMoney, titleCase } from "./lib/format.ts";
-import { buildMappingForm, type MappingValues } from "./lib/mapping_form.ts";
+import { buildMappingForm, exactPattern, type MappingValues } from "./lib/mapping_form.ts";
 import { accessToken, SignedOutError, signIn, signOut } from "./lib/session.ts";
 import { loadSettings, setUpSettings } from "./lib/settings_view.ts";
+import { normalizeVendor } from "../../supabase/functions/_shared/toshl_importer/vendor_normalizer.ts";
 
 type Kind = "expense" | "income";
 type UnmappedGroup = Preview["unmapped"][number];
-type Draft = MappingValues & { kind: Kind };
 type View = "loading" | "login" | "settings" | "upload" | "preview" | "importing" | "success";
 
 interface Config {
@@ -19,6 +19,14 @@ interface Config {
 const MODE_LABELS = { hosted: "", fake: "Local · Fake Toshl", "local-real": "Local · Real Toshl" };
 const FALLBACK_CATEGORY = { expense: "Purchases", income: "Other" };
 const SOURCE_ICONS: Record<string, string> = { Wealthsimple: "WS", Canonical: "JSON" };
+// Trying the same import again cannot fix these.
+const NEEDS_REVIEW = [
+  "preview_changed",
+  "unmapped_vendors",
+  "incomplete_mappings",
+  "missing_categories",
+  "no_transactions",
+];
 const SLOW_AFTER_MS = 8_000;
 
 const state = {
@@ -27,8 +35,14 @@ const state = {
   preview: null as Preview | null,
   excludedRows: new Set<number>(),
   refreshing: false,
+  // The server may have changed since this preview was made. It cannot be
+  // approved until a refresh succeeds.
+  stale: false,
+  // Goes up with every upload, so that late answers for an older one are
+  // recognised.
+  generation: 0,
   // Mappings waiting in this browser, by normalized vendor.
-  drafts: new Map<string, Draft>(),
+  drafts: new Map<string, MappingValues>(),
   editing: new Set<string>(),
   saving: new Set<string>(),
   draftErrors: new Map<string, string>(),
@@ -121,8 +135,11 @@ async function loadConfig(): Promise<void> {
   $("resume-banner").hidden = !config.interrupted;
 
   if (config.interrupted) {
-    $("resume-note").textContent = `${plural(config.interrupted.created, "entry", "entries")} ` +
-      `${config.interrupted.created === 1 ? "is" : "are"} already in Toshl. Resuming will not repeat them.`;
+    const { created } = config.interrupted;
+    $("resume-note").textContent = created === 0
+      ? "Some entries may be in Toshl. Resuming checks before creating anything."
+      : `${plural(created, "entry", "entries")} ${created === 1 ? "is" : "are"} already in Toshl. ` +
+        "Resuming will not repeat them.";
   }
 }
 
@@ -147,7 +164,13 @@ async function submitLogin(event: SubmitEvent): Promise<void> {
   try {
     await signIn($<HTMLInputElement>("login-email").value.trim(), password.value);
     password.value = "";
-    await start();
+    // Signing in again after a lost session continues the open review.
+    if (state.preview) {
+      await loadConfig();
+      showView("preview");
+    } else {
+      await start();
+    }
   } catch (error) {
     setMessage($("login-error"), (error as Error).message);
   } finally {
@@ -242,6 +265,7 @@ async function openPreview(
   load: (onProgress: (progress: Progress) => void) => Promise<Preview>,
 ): Promise<void> {
   const resumeBtn = $<HTMLButtonElement>("resume-btn");
+  state.generation += 1;
   parseBtn.disabled = true;
   resumeBtn.disabled = true;
   parseBtn.textContent = "Reviewing...";
@@ -255,11 +279,18 @@ async function openPreview(
 
     clearDrafts();
     state.forms.clear();
+    state.saving.clear();
+    setRefreshing(false);
+    setMessage($("bulk-error"), "");
     state.excludedRows = new Set(preview.excluded_rows);
     filterInput.value = "";
     applyPreview(preview);
     showView("preview");
   } catch (error) {
+    // The review behind this page may have missed an answer.
+    state.stale = true;
+    state.saving.clear();
+    setRefreshing(false);
     if (!handledSignOut(error)) setMessage(uploadError, errorText(error));
   } finally {
     parseBtn.textContent = "Review statements";
@@ -272,6 +303,7 @@ async function openPreview(
 
 function applyPreview(preview: Preview): void {
   state.preview = preview;
+  state.stale = false;
 
   // A draft only makes sense while its vendor is still unmapped.
   const known = new Set(preview.unmapped.map((group) => group.normalized));
@@ -285,10 +317,11 @@ function applyPreview(preview: Preview): void {
   renderPreviewFiles(preview);
   renderUnmapped();
   renderTransactions();
-  renderMissingCategories(preview);
+  renderCategoryProblems(preview);
   renderCutDate(preview);
   $("partial-warning").hidden = !preview.files.some((file) => file.partial);
-  $("mapped-section").hidden = preview.status !== "ready" || preview.transactions.length === 0;
+  $("mapped-section").hidden = !["ready", "incomplete_mappings"].includes(preview.status) ||
+    preview.transactions.length === 0;
   renderTotals();
 }
 
@@ -375,19 +408,22 @@ function updateReviewState(): void {
   const ready = status === "ready" && transactions.length > 0 && !allExcluded;
   const allStaged = unmapped.length > 0 && unmapped.every((group) => state.drafts.has(group.normalized));
 
-  approveBtn.disabled = !ready || state.refreshing;
-  $("preflight-ok").hidden = !ready;
+  approveBtn.disabled = !ready || state.refreshing || state.stale;
+  $("preflight-ok").hidden = !ready || state.stale;
+  $("refresh-btn").hidden = !state.stale || state.refreshing;
 
   let note = "Everything is ready. Nothing is sent until you approve.";
   if (state.refreshing) note = "Updating preview...";
+  else if (state.stale) note = "This preview may be out of date. Refresh it to continue.";
   else if (status === "empty") note = emptyMessage(preview);
+  else if (status === "incomplete_mappings") note = "Add the missing category to your mappings to continue.";
   else if (status === "missing_categories") note = "Create missing Toshl categories to continue.";
   else if (status === "needs_mapping") {
     note = allStaged ? "Press Save all mappings to apply your staged mappings." : "Resolve missing mappings to continue.";
   } else if (allExcluded) note = "All transactions are excluded. Restore at least one to import.";
   approveNote.textContent = note;
 
-  $("mapped-pending").hidden = status === "ready" || status === "empty";
+  $("mapped-pending").hidden = !["needs_mapping", "missing_categories"].includes(status);
   let pending = "Create the missing Toshl categories to run duplicate checks and review the Toshl translation.";
   if (status === "needs_mapping") {
     const mapped = transactions.length > 0 ? `${plural(transactions.length, "mapped transaction")} ready. ` : "";
@@ -415,10 +451,31 @@ function renderCutDate(preview: Preview): void {
   setBusy(cutDateStatus, message, false);
 }
 
-function renderMissingCategories(preview: Preview): void {
+function renderCategoryProblems(preview: Preview): void {
   const container = $("missing-categories");
-  container.hidden = preview.missing_categories.length === 0;
-  if (container.hidden) return container.replaceChildren();
+  const { incomplete_mappings: incomplete, missing_categories: missing } = preview;
+  container.hidden = incomplete.length + missing.length === 0;
+  container.replaceChildren();
+  if (container.hidden) return;
+
+  if (incomplete.length > 0) {
+    container.append(
+      el(
+        "div",
+        "",
+        el("strong", "", "Some mappings need another category."),
+        el("span", "", " Press Edit on one of their transactions below."),
+        el(
+          "ul",
+          "missing-list",
+          ...incomplete.map(({ vendor, type }) =>
+            el("li", "", `${vendor} has no ${type} category, and this statement has ${type} from it`)
+          ),
+        ),
+      ),
+    );
+    return;
+  }
 
   const retry = button("Check again", "secondary", async () => {
     retry.disabled = true;
@@ -437,44 +494,53 @@ function renderMissingCategories(preview: Preview): void {
       el(
         "ul",
         "missing-list",
-        ...preview.missing_categories.map(({ name, type }) => el("li", "", `${name} (${type})`)),
+        ...missing.map(({ name, type }) => el("li", "", `${name} (${type})`)),
       ),
     ),
     retry,
   );
 }
 
+function setRefreshing(refreshing: boolean): void {
+  state.refreshing = refreshing;
+  cutDateInput.disabled = refreshing;
+  cutDateClear.disabled = refreshing;
+}
+
 async function refreshPreview(body: { cut_date?: string | null; reload?: boolean }): Promise<boolean> {
   if (!state.preview || state.refreshing) return false;
 
-  state.refreshing = true;
-  cutDateInput.disabled = true;
-  cutDateClear.disabled = true;
+  const { generation } = state;
+  setRefreshing(true);
   setBusy(cutDateStatus, "Updating preview", true);
   updateReviewState();
 
   try {
-    applyPreview(
-      await api<Preview>(`/api/sessions/${state.preview.session_id}/refresh`, {
-        method: "POST",
-        body,
-        onProgress: (progress) => {
-          if (progress.type === "step") setBusy(cutDateStatus, progress.message, true);
-        },
-      }),
-    );
+    const preview = await api<Preview>(`/api/sessions/${state.preview.session_id}/refresh`, {
+      method: "POST",
+      body,
+      onProgress: (progress) => {
+        if (progress.type === "step" && generation === state.generation) {
+          setBusy(cutDateStatus, progress.message, true);
+        }
+      },
+    });
+    if (generation !== state.generation) return false;
+    applyPreview(preview);
     return true;
   } catch (error) {
+    if (generation !== state.generation) return false;
+    // The server may have saved the change before it failed.
+    state.stale = true;
     renderCutDate(state.preview);
     if (!handledSignOut(error)) showToast((error as Error).message);
     return false;
   } finally {
-    state.refreshing = false;
-    cutDateInput.disabled = false;
-    cutDateClear.disabled = false;
+    if (generation === state.generation) setRefreshing(false);
     updateReviewState();
   }
 }
+
 
 async function changeCutDate(cutDate: string | null): Promise<void> {
   if (await refreshPreview({ cut_date: cutDate })) {
@@ -560,25 +626,31 @@ function unmappedCard(group: UnmappedGroup): HTMLElement {
   return card;
 }
 
-function mappingForm(group: UnmappedGroup, draft: Draft | undefined): HTMLElement {
+function mappingForm(group: UnmappedGroup, draft: MappingValues | undefined): HTMLElement {
   const key = group.normalized;
   const existing = state.forms.get(key);
   if (existing) return existing;
 
-  const kind = draft?.kind ?? (group.owner && group.kind === "income" ? "income" : "expense");
-  const categories = categoriesFor(kind);
+  // Money coming in from a shop is a refund. In a bank account it is income.
+  const income = group.owner !== null && group.rows.some((row) => row.amount < 0);
+  const expense = !income || group.rows.some((row) => row.amount > 0);
+  const incomeNames = categoriesFor("income");
   const vendor = draft?.vendor ?? titleCase(key);
   const form = buildMappingForm({
     vendor,
-    category: draft?.category ?? (categories.includes("Other") && kind === "income" ? "Other" : categories[0]),
-    categories,
+    category: draft?.category ?? categoriesFor("expense")[0],
+    income_category: draft?.income_category ??
+      (expense ? "" : incomeNames.includes("Other") ? "Other" : incomeNames[0]),
+    expense: expense ? { names: categoriesFor("expense") } : undefined,
+    income: income ? { names: incomeNames, none: expense ? "Treat as a refund" : undefined } : undefined,
+    example: key,
     tags: draft?.tags ?? [vendor],
-    match: key,
+    match: draft?.match ?? exactPattern(key),
     requireTags: true,
     submitLabel: draft ? "Update draft" : "Stage mapping",
     error: state.draftErrors.get(key),
     onSubmit: (values) => {
-      state.drafts.set(key, { ...values, kind });
+      state.drafts.set(key, values);
       forgetForm(key);
       setMessage($("bulk-error"), "");
       rememberTags(values.tags);
@@ -595,13 +667,13 @@ function mappingForm(group: UnmappedGroup, draft: Draft | undefined): HTMLElemen
   return form;
 }
 
-function stagedSummary(group: UnmappedGroup, draft: Draft): HTMLElement {
+function stagedSummary(group: UnmappedGroup, draft: MappingValues): HTMLElement {
   const key = group.normalized;
   const copy = el(
     "div",
     "staged-copy",
     el("strong", "", draft.vendor),
-    el("span", "staged-meta", `${draft.category} · ${draft.tags.join(", ")}`),
+    el("span", "staged-meta", [draft.category, draft.income_category, draft.tags.join(", ")].filter(Boolean).join(" · ")),
   );
 
   if (state.saving.has(key)) {
@@ -657,6 +729,7 @@ async function saveAllDrafts(): Promise<void> {
   const { preview } = state;
   if (!preview || state.saving.size > 0 || state.drafts.size === 0) return;
 
+  const { generation } = state;
   const batch = [...state.drafts];
   state.saving = new Set(batch.map(([key]) => key));
   state.draftErrors.clear();
@@ -671,25 +744,24 @@ async function saveAllDrafts(): Promise<void> {
       method: "POST",
       body: {
         session_id: preview.session_id,
-        rules: batch.map(([, draft]) => ({
-          match: draft.match,
-          vendor: draft.vendor,
-          tags: draft.tags,
-          [draft.kind === "income" ? "income_category" : "category"]: draft.category,
-        })),
+        rules: batch.map(([, draft]) => draft),
       },
     });
     saved = `${plural(applied, "mapping")} saved${skipped > 0 ? `, ${skipped} already existed` : ""}`;
 
     const updated = await api<Preview>(`/api/sessions/${preview.session_id}/refresh`, { method: "POST", body: {} });
+    if (generation !== state.generation) return;
     state.saving.clear();
     applyPreview(updated);
     showToast(`${saved}. Preview updated.`);
   } catch (error) {
+    if (generation !== state.generation) return;
     state.saving.clear();
+    state.stale = true;
 
     if (error instanceof ApiError && !saved && Array.isArray(error.details)) {
-      error.details.forEach(({ match, message }) => state.draftErrors.set(match, message));
+      const vendors = new Map(batch.map(([key, draft]) => [draft.match, key]));
+      error.details.forEach(({ match, message }) => state.draftErrors.set(vendors.get(match) ?? match, message));
     }
     if (!handledSignOut(error)) {
       const { message } = error as Error;
@@ -708,34 +780,39 @@ function openMappingModal(row: PreviewTransaction): void {
   if (!preview || !mapping) return;
 
   const affected = preview.transactions.filter((other) => other.mapping?.rule_id === mapping.rule_id).length;
-  const kind: Kind = mapping.income_category ? "income" : "expense";
+  const { generation } = state;
   $("mapping-modal-sub").textContent =
     `Applies to ${plural(affected, "transaction")} in this import. Changes apply to future imports too.`;
 
   const form = buildMappingForm({
     vendor: mapping.vendor,
-    category: mapping.income_category || mapping.category,
-    categories: categoriesFor(kind),
+    category: mapping.category,
+    income_category: mapping.income_category,
+    expense: { names: categoriesFor("expense"), none: "None" },
+    income: { names: categoriesFor("income"), none: "None, treat as a refund" },
+    example: normalizeVendor(row.raw_vendor),
     tags: mapping.tags,
     match: mapping.match,
     submitLabel: "Save mapping",
     onCancel: closeMappingModal,
     onSubmit: async (values) => {
       try {
-        applyPreview(
-          await api<Preview>("/api/mappings", {
-            method: "POST",
-            body: {
-              session_id: preview.session_id,
-              rule_id: mapping.rule_id,
-              expected_match: mapping.match,
-              vendor: values.vendor,
-              tags: values.tags,
-              [kind === "income" ? "income_category" : "category"]: values.category,
-            },
-          }),
-        );
+        const updated = await api<Preview>("/api/mappings", {
+          method: "POST",
+          body: {
+            ...values,
+            session_id: preview.session_id,
+            rule_id: mapping.rule_id,
+            expected_match: mapping.match,
+          },
+        });
+        if (generation === state.generation) applyPreview(updated);
       } catch (error) {
+        // Only a rejected mapping is sure to have changed nothing.
+        if (!(error instanceof ApiError && error.code === "invalid_mapping")) {
+          state.stale = true;
+          updateReviewState();
+        }
         if (!handledSignOut(error)) throw error;
       }
       closeMappingModal();
@@ -855,7 +932,11 @@ async function approveImport(): Promise<void> {
     do {
       summary = await api<ImportSummary>("/api/import", {
         method: "POST",
-        body: { session_id: preview.session_id, excluded_rows: [...state.excludedRows] },
+        body: {
+          session_id: preview.session_id,
+          excluded_rows: [...state.excludedRows],
+          fingerprint: preview.fingerprint,
+        },
         onProgress: (progress) => {
           heard();
           if (progress.type === "step") {
@@ -890,6 +971,7 @@ function showImportError(error: unknown): void {
   $("importing-title").textContent = "The import did not finish";
   $("import-status").textContent = "";
   setMessage($("import-error"), `${errorText(error)}${hint}`);
+  $("import-retry").hidden = error instanceof ApiError && NEEDS_REVIEW.includes(error.code);
   $("import-error-actions").hidden = false;
 }
 
@@ -923,7 +1005,7 @@ setUpSettings(async () => {
   showToast("Settings saved.");
   state.preview = null;
   await start();
-});
+}, handledSignOut);
 
 dropzone.addEventListener("click", (event) => {
   if (event.target !== fileInput) fileInput.click();
@@ -959,6 +1041,7 @@ $("cancel-btn").addEventListener("click", () => showView("upload"));
 filterInput.addEventListener("input", renderTransactions);
 cutDateInput.addEventListener("change", () => changeCutDate(cutDateInput.value || null));
 cutDateClear.addEventListener("click", () => changeCutDate(null));
+$("refresh-btn").addEventListener("click", () => refreshPreview({ reload: true }));
 bulkSaveBtn.addEventListener("click", saveAllDrafts);
 approveBtn.addEventListener("click", approveImport);
 $("import-retry").addEventListener("click", approveImport);

@@ -14,7 +14,8 @@ const save = $<HTMLButtonElement>("settings-save");
 
 let readOwners: (() => Settings["owners"][number])[] = [];
 
-export function setUpSettings(onSaved: () => void): void {
+// `handled` returns true for an error it has already dealt with.
+export function setUpSettings(onSaved: () => void, handled: (error: unknown) => boolean): void {
   $("add-owner").addEventListener("click", () => addOwner({ name: "", accounts: [], income_tag: "" }));
 
   $("settings-form").addEventListener("submit", async (event) => {
@@ -39,7 +40,7 @@ export function setUpSettings(onSaved: () => void): void {
       );
       onSaved();
     } catch (failure) {
-      setMessage(error, (failure as Error).message);
+      if (!handled(failure)) setMessage(error, (failure as Error).message);
     } finally {
       save.disabled = false;
       save.textContent = "Save settings";
