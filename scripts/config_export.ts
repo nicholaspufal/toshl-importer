@@ -16,6 +16,9 @@ await run(async () => {
 
   await withTarget(values.production, async ({ name, settings, mappings }) => {
     const { settings: saved, token } = await settings.read();
+    if (values["with-token"] && token === null) {
+      throw new Error("There is no Toshl token to export, or SETTINGS_ENCRYPTION_KEY is not the one it was saved with.");
+    }
     const vendor_rules = await mappings.rules();
     mkdirSync(dirname(path), { recursive: true });
     // "wx" refuses to overwrite an existing file.

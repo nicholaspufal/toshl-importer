@@ -25,8 +25,10 @@ await run(async () => {
       );
     }
 
-    await settings.save(config.settings, config.token);
+    // Mappings first: this step refuses to run during an import, and then
+    // nothing has changed yet.
     await mappings.replaceAll(config.vendor_rules);
+    await settings.save(config.settings, config.token);
     console.log(
       `Imported settings and ${config.vendor_rules.length} mappings into ${name}` +
         `${config.token ? "" : " (the file has no Toshl token; any saved one was kept)"}.`,

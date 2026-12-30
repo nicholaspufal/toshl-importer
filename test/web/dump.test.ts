@@ -23,6 +23,15 @@ test("a dump restores settings, mappings and the token for another account", asy
   assert.deepEqual(await mappings.rules(), before);
 });
 
+test("a dump made before a column was added still restores", async () => {
+  const { db, mappings } = await startApp();
+  const dump: Dump = JSON.parse(JSON.stringify(await dumpTables(db, LOCAL_USER.id)));
+  dump.tables.vendor_rules.forEach((row) => delete row.ignore);
+
+  await restoreTables(db, LOCAL_USER.id, { ...dump, tables: { ...dump.tables, vendor_rules: dump.tables.vendor_rules.slice(1) } });
+  assert.equal((await mappings.rules()).length, CONFIG.vendor_rules.length - 1);
+});
+
 test("a file that is not a dump changes nothing", async () => {
   const { db, mappings } = await startApp();
   await assert.rejects(restoreTables(db, LOCAL_USER.id, {} as Dump), /not a dump/);
