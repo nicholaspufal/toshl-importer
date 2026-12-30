@@ -26,7 +26,13 @@ export interface ImportSession {
   created_rows: number[];
   matched_rows: number[];
   unconfirmed_rows: number[];
+  entry_tags: Record<string, string>;
   toshl_snapshot: ToshlSnapshot | null;
+}
+
+export interface TaggedRow {
+  row: number;
+  tag?: string;
 }
 
 export interface ImportSummary {
@@ -38,9 +44,11 @@ export interface ImportSummary {
 }
 
 const COLUMNS = `id, canonical, files, cut_date::text as cut_date, excluded_rows, created_rows, matched_rows,
-  unconfirmed_rows, toshl_snapshot`;
+  unconfirmed_rows, entry_tags, toshl_snapshot`;
 const UNION = (left: string, right: string) =>
   `array(select unnest(${left}) union select unnest(${right}) order by 1)`;
+const EXCEPT = (left: string, right: string) =>
+  `array(select unnest(${left}) except select unnest(${right}) order by 1)`;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export class SessionStore {
@@ -130,17 +138,46 @@ export class SessionStore {
 
   // Notes which rows are about to be sent and extends the lease. Fails when
   // another pass has taken over.
-  async beginWrites(id: string, leaseId: string, sending: number[], matched: number[]): Promise<void> {
+  async beginWrites(id: string, leaseId: string, sending: TaggedRow[]): Promise<void> {
     const rows = await this.#query(
       `update public.import_sessions
        set lease_until = now() + make_interval(secs => ${LEASE_SECONDS}),
          unconfirmed_rows = ${UNION("unconfirmed_rows", INT_ARRAY("$3"))},
-         matched_rows = ${INT_ARRAY("$4")}
+         -- Toshl is about to change, even if this pass never gets to say so.
+         toshl_snapshot = null,
+         entry_tags = entry_tags || $4::text::jsonb
        where id = $1::text::uuid and lease_id = $2::text::uuid and status = 'importing' returning id`,
       id,
       leaseId,
-      JSON.stringify(sending),
-      JSON.stringify(matched),
+      rowsOf(sending),
+      tagsOf(sending),
+    );
+    if (rows.length === 0) inProgress();
+  }
+
+  // Keeps what a comparison with Toshl found out. After it, no row is
+  // unconfirmed any more.
+  async recordCheck(
+    id: string,
+    leaseId: string,
+    { matched, confirmed, missing }: { matched: TaggedRow[]; confirmed: number[]; missing: number[] },
+  ): Promise<void> {
+    if (matched.length + confirmed.length + missing.length === 0) return;
+
+    const rows = await this.#query(
+      `update public.import_sessions
+       set matched_rows = ${UNION("matched_rows", INT_ARRAY("$3"))},
+         -- A row keeps the first tag it was found with.
+         entry_tags = $4::text::jsonb || entry_tags,
+         created_rows = ${UNION("created_rows", INT_ARRAY("$5"))},
+         unconfirmed_rows = ${EXCEPT("unconfirmed_rows", INT_ARRAY("$6"))}
+       where id = $1::text::uuid and lease_id = $2::text::uuid and status = 'importing' returning id`,
+      id,
+      leaseId,
+      rowsOf(matched),
+      tagsOf(matched),
+      JSON.stringify(confirmed),
+      JSON.stringify([...confirmed, ...missing]),
     );
     if (rows.length === 0) inProgress();
   }
@@ -152,9 +189,7 @@ export class SessionStore {
     await this.#query(
       `update public.import_sessions
        set created_rows = ${UNION("created_rows", INT_ARRAY("$2"))},
-         unconfirmed_rows = array(
-           select unnest(unconfirmed_rows) except select unnest(${INT_ARRAY("$3")}) order by 1
-         )
+         unconfirmed_rows = ${EXCEPT("unconfirmed_rows", INT_ARRAY("$3"))}
        where id = $1::text::uuid`,
       id,
       JSON.stringify(created),
@@ -210,6 +245,14 @@ export class SessionStore {
     if (!UUID.test(id)) notFound();
     return this.#db.asUser(this.#userId, (query) => query<Row>(text, [id, ...params]));
   }
+}
+
+function rowsOf(tagged: TaggedRow[]): string {
+  return JSON.stringify(tagged.map(({ row }) => row));
+}
+
+function tagsOf(tagged: TaggedRow[]): string {
+  return JSON.stringify(Object.fromEntries(tagged.map(({ row, tag }) => [row, tag])));
 }
 
 export async function deleteExpiredSessions(query: Query): Promise<void> {

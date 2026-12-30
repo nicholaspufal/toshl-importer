@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { FakeToshlClient } from "../../supabase/functions/_shared/dev/fake_toshl_client.ts";
-import { type ImportHistory, MissingCategoriesError, UnmappedVendorsError } from "../../supabase/functions/_shared/toshl_importer/importer.ts";
+import { type CheckedRows, type ImportHistory, MissingCategoriesError, UnmappedVendorsError } from "../../supabase/functions/_shared/toshl_importer/importer.ts";
 import type { EntryType, ToshlEntry, Transaction } from "../../supabase/functions/_shared/toshl_importer/models.ts";
 import { ToshlApiError } from "../../supabase/functions/_shared/toshl_importer/toshl_client.ts";
 import { buildImporter, categories, readJson, SETTINGS } from "../support/helpers.ts";
@@ -24,6 +24,7 @@ const history = (known: Partial<ImportHistory>): ImportHistory => ({
   created: new Set(),
   matched: new Set(),
   unconfirmed: new Set(),
+  tags: new Map(),
   ...known,
 });
 
@@ -238,4 +239,40 @@ test("losing the import slot stops the writes", async () => {
   const { client, run } = buildImporter();
   await assert.rejects(run({ transactions: INPUT, beforeWrite: () => Promise.reject(new Error("taken over")) }), /taken over/);
   assert.deepEqual(client.created, []);
+});
+
+test("a row that Toshl had before the import stays skipped, and does not take a new entry", async () => {
+  // Toshl lists one entry: the one this import saved for the second row.
+  const client = clientWith([entry({ amount: -39.55, date: "2026-10-29", tags: ["Phone Co"] })], ["Phone Co", "mobile"]);
+  const result = await buildImporter(client).run({
+    transactions: DUPLICATES,
+    history: history({ matched: new Set([0]), created: new Set([1]) }),
+  });
+  assert.deepEqual([result.outcomes, client.created], [["skip", "skip"], []]);
+});
+
+test("an unconfirmed row is found under the tag it was sent with", async () => {
+  const client = clientWith([entry({ amount: -39.55, date: "2026-10-29", tags: ["Old Name"] })], ["Old Name"]);
+  const checks: CheckedRows[] = [];
+  await buildImporter(client).run({
+    transactions: DUPLICATES.slice(0, 1),
+    history: history({ unconfirmed: new Set([0]), tags: new Map([[0, "Old Name"]]) }),
+    onChecked: (found) => Promise.resolve(void checks.push(found)),
+  });
+  assert.deepEqual([checks, client.created], [[{ matched: [], confirmed: [0], missing: [] }], []]);
+});
+
+test("a saved row keeps its own entry after a tag change, so another row does not take it", async () => {
+  // The first row is in Toshl under an old tag. The second was sent and lost.
+  const client = clientWith([entry({ amount: -39.55, date: "2026-10-29", tags: ["Old Name"] })], ["Old Name"]);
+  const tags = new Map([[0, "Old Name"], [1, "Old Name"]]);
+
+  for (const known of [{ created: new Set([0]) }, { matched: new Set([0]) }]) {
+    const result = await buildImporter(client).run({
+      transactions: DUPLICATES,
+      dryRun: true,
+      history: history({ ...known, unconfirmed: new Set([1]), tags }),
+    });
+    assert.deepEqual(result.outcomes, ["skip", "create"]);
+  }
 });

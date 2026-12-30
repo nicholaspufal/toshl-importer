@@ -6,6 +6,7 @@ import {
   type IncompleteMapping,
   IncompleteMappingsError,
   MissingCategoriesError,
+  type TaggedRow,
   translate,
   UnmappedVendorsError,
 } from "../toshl_importer/importer.ts";
@@ -191,9 +192,10 @@ export class ImportWorkflow {
       const positionsWhere = (test: (row: IndexedTransaction) => boolean) =>
         new Set(indexed.flatMap((row, position) => (test(row) ? [position] : [])));
       const rowsAt = (positions: number[]) => positions.map((position) => indexed[position][0]);
+      const taggedRowsAt = (rows: TaggedRow[]) => rows.map(({ position, tag }) => ({ row: indexed[position][0], tag }));
       const createdRows = new Set(session.created_rows);
       const unconfirmed = new Set(session.unconfirmed_rows);
-      const before = createdRows.size;
+      let before = createdRows.size;
       const mapper = new VendorMapper(rules);
 
       this.#step("Checking Toshl for duplicates");
@@ -212,9 +214,21 @@ export class ImportWorkflow {
           transactions,
           history: historyOf(session, indexed),
           excluded: positionsWhere(isExcluded),
-          beforeWrite: async (sending, matched) => {
-            await this.#stores.sessions.beginWrites(id, session.lease_id, rowsAt(sending), rowsAt(matched));
-            rowsAt(sending).forEach((row) => unconfirmed.add(row));
+          onChecked: async (found) => {
+            const confirmed = rowsAt(found.confirmed);
+            const missing = rowsAt(found.missing);
+            await this.#stores.sessions.recordCheck(id, session.lease_id, {
+              matched: taggedRowsAt(found.matched),
+              confirmed,
+              missing,
+            });
+            confirmed.forEach((row) => createdRows.add(row));
+            [...confirmed, ...missing].forEach((row) => unconfirmed.delete(row));
+            before = createdRows.size;
+          },
+          beforeWrite: async (sending) => {
+            await this.#stores.sessions.beginWrites(id, session.lease_id, taggedRowsAt(sending));
+            rowsAt(sending.map(({ position }) => position)).forEach((row) => unconfirmed.add(row));
           },
           onAnswered: async ({ created, refused }) => {
             const answer = { created: rowsAt(created), refused: rowsAt(refused) };
@@ -229,11 +243,6 @@ export class ImportWorkflow {
       } catch (error) {
         throw importFailure(error, createdRows.size, unconfirmed.size > 0);
       }
-
-      // Rows from an earlier pass that Toshl turned out to have.
-      const confirmed = rowsAt(result.confirmed);
-      await this.#stores.sessions.recordAnswers(id, { created: confirmed, refused: [] });
-      confirmed.forEach((row) => createdRows.add(row));
 
       const summary = {
         done: result.done,
@@ -385,6 +394,12 @@ function historyOf(session: ImportSession, indexed: IndexedTransaction[]): Impor
     created: positions(session.created_rows),
     matched: positions(session.matched_rows),
     unconfirmed: positions(session.unconfirmed_rows),
+    tags: new Map(
+      indexed.flatMap(([rowIndex], position) => {
+        const tag = session.entry_tags[rowIndex];
+        return tag ? [[position, tag]] : [];
+      }),
+    ),
   };
 }
 
@@ -403,7 +418,7 @@ function describeSaved(created: number, unconfirmed: boolean): string {
   if (!unconfirmed) return known || "Nothing was saved.";
 
   return `${known} Toshl may have saved ${created === 0 ? "some entries" : "a few more"} without confirming it. ` +
-    "Retry checks before creating anything.";
+    "The next attempt checks before creating anything.";
 }
 
 function importFailure(error: unknown, created: number, unconfirmed: boolean): unknown {

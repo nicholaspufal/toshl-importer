@@ -28,7 +28,9 @@ export interface AppOptions {
   // Shown in the UI. "fake" never reaches Toshl; "local-real" does, from a
   // development machine.
   mode?: "hosted" | "fake" | "local-real";
+  // Replaced in tests, so that running out of time is repeatable.
   passBudgetMs?: number;
+  now?: () => number;
 }
 
 interface Context {
@@ -41,7 +43,7 @@ interface Context {
 type Handler = (context: Context) => Promise<Response>;
 
 export function createApp(options: AppOptions): (request: Request) => Promise<Response> {
-  const { db, authenticate, cipher, createClient, origin, mode = "hosted", passBudgetMs } = options;
+  const { db, authenticate, cipher, createClient, origin, mode = "hosted", passBudgetMs, now } = options;
 
   const routes: [method: string, path: RegExp, handler: Handler][] = [
     ["GET", /^\/api\/config$/, async ({ stores }) => {
@@ -130,7 +132,7 @@ export function createApp(options: AppOptions): (request: Request) => Promise<Re
         request,
         params: match.slice(1),
         stores,
-        workflow: (emit) => new ImportWorkflow({ stores, createClient, emit, passBudgetMs }),
+        workflow: (emit) => new ImportWorkflow({ stores, createClient, emit, passBudgetMs, now }),
       });
     }
 

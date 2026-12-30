@@ -14,5 +14,8 @@ alter table public.import_sessions
   add column matched_rows integer[] not null default '{}',
   -- and rows that were sent without a clear answer, so Toshl may have them:
   add column unconfirmed_rows integer[] not null default '{}',
+  -- The Toshl tag that each of these rows has there, by position. The mapping may
+  -- change before a retry looks for the entry.
+  add column entry_tags jsonb not null default '{}',
   -- What a finished import did, for a browser that missed the answer.
   add column summary jsonb;

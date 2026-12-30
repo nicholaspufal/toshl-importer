@@ -73,9 +73,31 @@ export interface ImportHistory {
   matched: ReadonlySet<number>;
   // Sent without a clear answer.
   unconfirmed: ReadonlySet<number>;
+  // The vendor tag each of those rows has in Toshl. Its mapping may have another
+  // one by now.
+  tags: ReadonlyMap<number, string>;
 }
 
-const NO_HISTORY: ImportHistory = { created: new Set(), matched: new Set(), unconfirmed: new Set() };
+const NO_HISTORY: ImportHistory = {
+  created: new Set(),
+  matched: new Set(),
+  unconfirmed: new Set(),
+  tags: new Map(),
+};
+
+export interface TaggedRow {
+  position: number;
+  tag: string | undefined;
+}
+
+export interface CheckedRows {
+  // Already in Toshl, and not saved by this import.
+  matched: TaggedRow[];
+  // Unconfirmed rows that turned out to be saved.
+  confirmed: number[];
+  // Unconfirmed rows that were not. They are like any other row again.
+  missing: number[];
+}
 
 export interface ImportOptions {
   transactions: Transaction[];
@@ -86,9 +108,11 @@ export interface ImportOptions {
   // leaving out one of two identical rows does not change what happens to the
   // other.
   excluded?: ReadonlySet<number>;
-  // Awaited before each group of writes with the rows about to be sent, and the
-  // rows Toshl already has. Throwing stops the import.
-  beforeWrite?: (sending: number[], matched: number[]) => Promise<void>;
+  // Awaited once, after comparing with Toshl and before writing anything.
+  onChecked?: (found: CheckedRows) => Promise<void>;
+  // Awaited before each group of writes with the rows about to be sent. Throwing
+  // stops the import.
+  beforeWrite?: (sending: TaggedRow[]) => Promise<void>;
   // Awaited after each group with the rows that now have a clear answer.
   onAnswered?: (answer: { created: number[]; refused: number[] }) => Promise<void>;
   onProgress?: (progress: ImportProgress) => void;
@@ -102,8 +126,6 @@ export interface ImportResult {
   ignored: Transaction[];
   // One entry per input transaction.
   outcomes: Outcome[];
-  // Unconfirmed positions that turned out to be saved.
-  confirmed: number[];
   // False when `shouldStop` ended the pass before every entry was written.
   done: boolean;
 }
@@ -158,7 +180,6 @@ export class Importer {
       skipped: [],
       ignored: [],
       outcomes: transactions.map(() => "create"),
-      confirmed: [],
       done: true,
     };
     const pending: { entry: Entry; probe: EntryPayload }[] = [];
@@ -169,7 +190,7 @@ export class Importer {
     const rank = ({ position }: Entry) =>
       history.created.has(position) ? 0 : history.matched.has(position) ? 1 : history.unconfirmed.has(position) ? 2 : 3;
     const ordered = [...entries].sort((left, right) => rank(left) - rank(right));
-    const matched: number[] = [];
+    const checked: CheckedRows = { matched: [], confirmed: [], missing: [] };
 
     for (const entry of ordered) {
       if (entry.mapping.ignore) {
@@ -178,17 +199,24 @@ export class Importer {
       }
 
       const probe = await this.#payload(entry, false);
-      const duplicate = entryKeys(probe, entry).find((key) => (counts.get(key) ?? 0) > 0);
+      const knownTag = history.tags.get(entry.position);
+      const keys = [
+        ...(knownTag ? entryKeys({ ...probe, tags: [knownTag] }, entry) : []),
+        ...entryKeys(probe, entry),
+      ];
+      const duplicate = keys.find((key) => (counts.get(key) ?? 0) > 0);
 
       if (duplicate) counts.set(duplicate, counts.get(duplicate)! - 1);
 
       if (duplicate || rank(entry) < 2) {
         result.outcomes[entry.position] = "skip";
-        if (rank(entry) === 2) result.confirmed.push(entry.position);
-        else if (rank(entry) > 0) matched.push(entry.position);
-      } else if (!excluded.has(entry.position)) {
-        pending.push({ entry, probe });
+        if (rank(entry) === 2) checked.confirmed.push(entry.position);
+        else if (rank(entry) > 0) checked.matched.push({ position: entry.position, tag: knownTag ?? probe.tags[0] });
+        continue;
       }
+
+      if (rank(entry) === 2) checked.missing.push(entry.position);
+      if (!excluded.has(entry.position)) pending.push({ entry, probe });
     }
 
     transactions.forEach((transaction, position) => {
@@ -202,6 +230,8 @@ export class Importer {
       return result;
     }
 
+    await options.onChecked?.(checked);
+
     // Tags first and one at a time, so parallel writes never race to create the
     // same tag.
     const writes: { position: number; payload: EntryPayload }[] = [];
@@ -214,7 +244,7 @@ export class Importer {
       writes.push({ position: entry.position, payload });
     }
 
-    await this.#write(writes, matched, result, options);
+    await this.#write(writes, result, options);
     return result;
   }
 
@@ -237,7 +267,6 @@ export class Importer {
 
   async #write(
     writes: { position: number; payload: EntryPayload }[],
-    matched: number[],
     result: ImportResult,
     { beforeWrite, onAnswered, onProgress, shouldStop = () => false }: ImportOptions,
   ): Promise<void> {
@@ -254,7 +283,7 @@ export class Importer {
       }
 
       const group = queue.slice(0, concurrency);
-      await beforeWrite?.(group.map(({ position }) => position), matched);
+      await beforeWrite?.(group.map(({ position, payload }) => ({ position, tag: payload.tags[0] })));
       const settled = await Promise.allSettled(
         group.map(({ payload }) => this.#client.createEntry({ ...payload, desc: "" })),
       );

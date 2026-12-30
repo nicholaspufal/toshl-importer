@@ -517,6 +517,24 @@ describe("resuming", () => {
     assert.equal(app.state.toshl.created.length, 1);
   });
 
+  test("a preview after a crash knows what the crashed import saved", async (t) => {
+    const preview = await app.preview("mapped-only.json");
+    const { toshl } = app.state;
+    const createEntry = toshl.createEntry.bind(toshl);
+    t.mock.method(toshl, "createEntry", async (entry: EntryPayload) => {
+      await createEntry(entry);
+      // Nothing after this reaches the session, as when the function is killed.
+      await app.db.asAdmin((query) => query("update import_sessions set lease_id = null"));
+      throw new Error("killed");
+    });
+    t.mock.method(console, "error", () => {});
+    await approve(preview);
+    t.mock.restoreAll();
+
+    const { stats } = (await refresh(preview)).body;
+    assert.deepEqual([stats.to_create, stats.skipped], [0, 1]);
+  });
+
   test("a pass that lost its slot stops, and the next one finishes without repeats", async (t) => {
     const preview = await app.preview("amex.csv");
     const { toshl } = app.state;
@@ -586,6 +604,17 @@ describe("retrying with identical rows", () => {
     }
   }
 
+  test("a row that was lost and then excluded does not claim the entry of its twin", async (t) => {
+    const preview = await upload();
+    // Neither row reaches Toshl. The user then leaves out the first one.
+    await failOnce(t, "lost before Toshl", () => approve(preview));
+    await failOnce(t, "saved without an answer", () => approve(preview, [0]));
+    assert.equal(app.state.toshl.created.length, 1);
+
+    assert.deepEqual((await approve(preview, [0])).body, { done: true, created: 1, skipped: 0, ignored: 0, excluded: 1 });
+    assert.equal(app.state.toshl.created.length, 1);
+  });
+
   test("a mixed group reports the write without an answer", async (t) => {
     const preview = await upload();
     const { toshl } = app.state;
@@ -601,6 +630,47 @@ describe("retrying with identical rows", () => {
     t.mock.restoreAll();
     assert.equal((await approve(preview)).body.created, 2);
     assert.equal(toshl.created.length, 2);
+  });
+});
+
+describe("changes between a failed import and its retry", () => {
+  const timeOutAfterSaving = async (t: TestContext, preview: Preview) => {
+    const { toshl } = app.state;
+    const createEntry = toshl.createEntry.bind(toshl);
+    t.mock.method(toshl, "createEntry", async (entry: EntryPayload) => {
+      await createEntry(entry);
+      throw new ToshlApiError("Toshl took too long to answer", 0);
+    });
+    assert.equal((await approve(preview)).status, 502);
+    t.mock.restoreAll();
+  };
+
+  test("another vendor tag does not make a saved entry look new", async (t) => {
+    const preview = await app.preview("mapped-only.json");
+    await timeOutAfterSaving(t, preview);
+
+    const [rule] = (await app.mappings.rules()).filter(({ vendor }) => vendor === "Pet Shop");
+    await app.mappings.update(rule.id, { ...rule, tags: ["animals", "pet"] });
+    const current = (await refresh(preview)).body;
+    assert.equal(current.stats.to_create, 0);
+    assert.equal((await approve(current)).body.created, 1);
+    assert.equal(app.state.toshl.created.length, 1);
+  });
+
+  test("another Toshl account starts without the duplicates of the old one", async () => {
+    const [first, second] = [5, 6].map((amount) => ({ vendor: "PET SHOP", amount, date: "2026-10-01" }));
+    const upload = async (rows: object[]) =>
+      (await app.upload({ name: "rows.json", text: JSON.stringify(rows) })).body as Preview;
+    await approve(await upload([first]));
+
+    const preview = await upload([first, second]);
+    Object.assign(app.state.toshl.behaviour, { failWrites: 1, failStatus: 400 });
+    assert.equal((await approve(preview)).status, 502);
+
+    await app.settings.save({ ...SETTINGS, toshl_account_id: "42" });
+    const current = (await refresh(preview)).body;
+    assert.equal(current.stats.to_create, 2);
+    assert.equal((await approve(current)).body.created, 2);
   });
 });
 
@@ -622,7 +692,7 @@ describe("a finished or changed import", () => {
     const { body } = await approve(preview);
     assert.equal(body.error, "preview_changed");
     assert.match(body.message, /\d entries are already saved/);
-    assert.doesNotMatch(body.message, /nothing was imported/);
+    assert.doesNotMatch(body.message, /nothing was imported|Retry/);
   });
 });
 
