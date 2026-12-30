@@ -70,6 +70,7 @@ body {
   font-family: var(--font);
   font-size: 15px;
   line-height: 1.55;
+  overflow-wrap: anywhere;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -95,6 +96,10 @@ button,
 input {
   font: inherit;
   color: inherit;
+}
+
+button {
+  overflow-wrap: normal;
 }
 
 a {
@@ -125,7 +130,8 @@ a {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
 }
 
 .brand {
@@ -153,6 +159,10 @@ a {
   }
 }
 
+.topbar-actions .ghost {
+  white-space: nowrap;
+}
+
 .env-pill {
   font-size: 0.72rem;
   font-weight: 600;
@@ -163,7 +173,6 @@ a {
   background: var(--surface);
   border-radius: 999px;
   padding: 5px 11px;
-  white-space: nowrap;
 }
 
 .shell {
@@ -172,6 +181,11 @@ a {
   margin: 0 auto;
   padding: 44px 24px 64px;
   flex: 1;
+}
+
+/* The review has a table with eight columns. */
+body:has(#view-preview.is-active) :is(.topbar, .shell) {
+  max-width: 1280px;
 }
 
 .view {
@@ -374,10 +388,6 @@ a {
 }
 
 .file-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-weight: 600;
   font-size: 0.92rem;
 }
@@ -662,7 +672,7 @@ a {
 }
 
 .search input {
-  width: 240px;
+  width: 270px;
   max-width: 60vw;
   padding: 8px 12px 8px 34px;
   border: 1px solid var(--border-strong);
@@ -678,12 +688,9 @@ a {
   box-shadow: 0 0 0 3px var(--brand-ring);
 }
 
-.table-scroll {
-  overflow-x: auto;
-}
-
 table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 0.88rem;
 }
@@ -695,14 +702,13 @@ th {
   letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--muted);
-  padding: 11px 20px;
+  padding: 11px 10px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--border);
-  white-space: nowrap;
 }
 
 td {
-  padding: 12px 20px;
+  padding: 12px 10px;
   border-bottom: 1px solid var(--border);
   vertical-align: middle;
 }
@@ -727,7 +733,6 @@ tbody tr:hover {
 
 .vendor {
   font-weight: 600;
-  white-space: nowrap;
 }
 
 .pill {
@@ -737,9 +742,8 @@ tbody tr:hover {
   color: var(--text);
   background: var(--surface-3);
   border: 1px solid var(--border);
-  border-radius: 999px;
+  border-radius: 12px;
   padding: 2px 9px;
-  white-space: nowrap;
 }
 
 .pill.is-refund {
@@ -761,14 +765,12 @@ tbody tr:hover {
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 1px 6px;
-  white-space: nowrap;
 }
 
 .amount {
   text-align: right;
   font-variant-numeric: tabular-nums;
   font-weight: 650;
-  white-space: nowrap;
 }
 
 .amount.is-expense {
@@ -952,10 +954,6 @@ tbody tr:hover {
     padding-top: 30px;
   }
 
-  .stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .file-item {
     grid-template-columns: auto minmax(0, 1fr) auto;
   }
@@ -985,12 +983,6 @@ tbody tr:hover {
 
   .steps {
     flex-wrap: wrap;
-  }
-
-  th,
-  td {
-    padding-left: 14px;
-    padding-right: 14px;
   }
 
   .center-card {
@@ -1365,8 +1357,6 @@ tbody tr:hover {
   color: var(--muted);
   font-family: var(--mono);
   font-size: 0.76rem;
-  max-width: 250px;
-  overflow-wrap: anywhere;
 }
 
 .row-actions {
@@ -1477,8 +1467,8 @@ body.modal-open {
 }
 
 @media (max-width: 860px) {
-  .raw-vendor {
-    max-width: 160px;
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .form-grid {
@@ -1504,64 +1494,161 @@ body.modal-open {
   }
 }
 
-.mapped-section table th,
-.mapped-section table td {
-  padding-left: 12px;
-  padding-right: 12px;
+@media (width > 1100px) {
+  .mapped-section :is(th, td):first-child {
+    padding-left: 20px;
+  }
+
+  .mapped-section :is(th, td):last-child {
+    padding-right: 12px;
+  }
 }
 
-.mapped-section .raw-vendor {
-  max-width: 200px;
+.col-date {
+  width: 6rem;
 }
 
-.mapped-section table th,
-.mapped-section table td {
-  padding-left: 10px;
-  padding-right: 10px;
+.col-category {
+  width: 15%;
 }
 
-.mapped-section .raw-vendor {
-  max-width: 160px;
+.col-amount {
+  width: 9.5rem;
 }
 
-.mapped-section .raw-vendor {
-  max-width: 140px;
+.col-status {
+  width: 8rem;
 }
 
-/* Keep the action column pinned to the right edge while the table scrolls. */
-.mapped-section table {
-  border-collapse: separate;
-  border-spacing: 0;
+.col-actions {
+  width: 9.5rem;
 }
 
-.mapped-section table th:last-child,
-.mapped-section table td:last-child {
-  position: sticky;
-  right: 0;
-  z-index: 2;
-  background: var(--surface);
-  box-shadow: inset 1px 0 0 var(--border);
+/* Too narrow for eight columns: each row becomes a card. */
+@media (max-width: 1100px) {
+  .mapped-section :is(table, tbody) {
+    display: block;
+  }
+
+  .mapped-section thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .mapped-section tbody tr {
+    display: grid;
+    grid-template:
+      "vendor category amount status" auto
+      "raw tags date actions" 1fr / minmax(0, 1fr) minmax(0, 1fr) minmax(0, 9.5rem) 9.5rem;
+    gap: 6px 16px;
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .mapped-section tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .mapped-section td {
+    padding: 0;
+    border: 0;
+  }
+
+  .date {
+    grid-area: date;
+    text-align: right;
+  }
+
+  .raw-vendor {
+    grid-area: raw;
+  }
+
+  .vendor {
+    grid-area: vendor;
+  }
+
+  .category {
+    grid-area: category;
+  }
+
+  .tag-list {
+    grid-area: tags;
+  }
+
+  .amount {
+    grid-area: amount;
+  }
+
+  .status {
+    grid-area: status;
+    text-align: right;
+  }
+
+  .row-actions {
+    grid-area: actions;
+    margin-right: -8px;
+  }
 }
 
-.mapped-section table thead th:last-child {
-  z-index: 3;
-  background: var(--surface-2);
+@media (max-width: 720px) {
+  .mapped-section tbody tr {
+    grid-template:
+      "vendor amount" auto
+      "raw date" auto
+      "category category" auto
+      "tags tags" auto
+      "status actions" auto / minmax(0, 1fr) fit-content(50%);
+    padding: 16px 16px 8px;
+  }
+
+  .status {
+    align-self: center;
+    text-align: left;
+  }
+
+  .skipped-toggle {
+    grid-column: 2;
+    justify-self: start;
+    margin-left: -10px;
+  }
+
+  .skipped-list {
+    padding-left: 0;
+  }
 }
 
-.mapped-section table tbody tr:hover td:last-child {
-  background: var(--surface-2);
+@media (max-width: 400px) {
+  .stat {
+    padding: 14px 10px;
+  }
+
+  .stat-label {
+    letter-spacing: 0.02em;
+  }
+
+  .stat-value {
+    font-size: clamp(0.9rem, 4.6vw, 1.32rem);
+  }
 }
 
-.mapped-section table tbody tr.is-excluded td:last-child {
-  background: var(--surface-3);
+@media (max-width: 1100px), (pointer: coarse) {
+  .edit-mapping,
+  .exclude-mapping {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 #missing-categories {
   align-items: center;
+  flex-wrap: wrap;
 }
 
 #missing-categories > div {
-  flex: 1;
+  flex: 1 1 220px;
 }
 
 #missing-categories .missing-list {

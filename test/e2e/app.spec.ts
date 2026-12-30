@@ -204,17 +204,24 @@ test.describe("signed in", () => {
     await expect(cafe.locator(".staged-summary")).toBeVisible();
   });
 
-  test("keeps Exclude reachable when the table is wider than the screen", async ({ page }) => {
-    await page.setViewportSize({ width: 760, height: 800 });
+  test("keeps Exclude reachable without scrolling sideways", async ({ page }) => {
     await review(page, "two-purchases.csv");
 
-    const scroll = page.locator(".table-scroll");
-    expect(await scroll.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
-    const outer = (await scroll.boundingBox())!;
-    const inner = (await page.getByRole("button", { name: /Exclude/ }).first().boundingBox())!;
+    for (const width of [320, 760, 1280]) {
+      await page.setViewportSize({ width, height: 800 });
+      const table = page.getByRole("table");
+      expect(await table.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+      await expect(table.getByRole("columnheader")).toHaveCount(8);
+      await expect(table.getByRole("row").nth(1).getByRole("cell")).toHaveCount(8);
 
-    expect(inner.x).toBeGreaterThanOrEqual(outer.x - 1);
-    expect(inner.x + inner.width).toBeLessThanOrEqual(outer.x + outer.width + 1);
+      const exclude = page.getByRole("button", { name: "Exclude Mock Games" });
+      await exclude.scrollIntoViewIfNeeded();
+      await expect(exclude).toBeInViewport({ ratio: 1 });
+      if (width < 1100) expect((await exclude.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+
+      await exclude.click();
+      await page.getByRole("button", { name: "Restore Mock Games" }).click();
+    }
   });
 
   test("settings can be changed, and the token is never shown", async ({ page }) => {

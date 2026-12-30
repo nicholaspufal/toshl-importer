@@ -890,7 +890,7 @@ function transactionRow(row: PreviewTransaction): HTMLTableRowElement {
     );
   }
 
-  return el(
+  const line = el(
     "tr",
     excluded ? "is-excluded" : "",
     el("td", "date", formatDate(row.date)),
@@ -898,12 +898,12 @@ function transactionRow(row: PreviewTransaction): HTMLTableRowElement {
     el("td", "vendor", row.vendor || "—"),
     el(
       "td",
-      "",
+      "category",
       row.category ? el("span", row.category === refund_category ? "pill is-refund" : "pill", row.category) : "—",
     ),
     el(
       "td",
-      "",
+      "tag-list",
       el("div", "tags", ...(row.tags.length > 0 ? row.tags.map((tag) => el("span", "tag", tag)) : ["—"])),
     ),
     el(
@@ -911,9 +911,14 @@ function transactionRow(row: PreviewTransaction): HTMLTableRowElement {
       `amount ${row.amount < 0 ? "is-refund" : "is-expense"}`,
       formatAmount(row.amount, row.currency, base_currency),
     ),
-    el("td", "", statusBadge(row, excluded)),
+    el("td", "status", statusBadge(row, excluded)),
     actions,
   );
+
+  // Browsers may drop table semantics when the rows are laid out as cards.
+  line.setAttribute("role", "row");
+  for (const cell of line.cells) cell.setAttribute("role", "cell");
+  return line;
 }
 
 function statusBadge(row: PreviewTransaction, excluded: boolean): HTMLElement {
