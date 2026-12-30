@@ -2,10 +2,13 @@
 
 ## Plans
 
-- When the user approves a plan, save it in full to `docs/plans/<YYYY-MM-DD>-<plan-title>.md` before making any changes.
+- Whenever you plan work, save the full plan to `docs/plans/<YYYY-MM-DD>-<plan-title>.md` before you start on it. This
+  applies to every agent and every plan. Create the folder if it does not exist.
 - Use kebab-case for `<plan-title>`.
 - Keep plans versioned. Do not overwrite older ones.
 - Name the plan file in the final summary.
+- Plans stay on this machine. Git ignores the folder, so do not commit them or force-add them. Anything other people need
+  to know belongs in `docs/`.
 
 ## Nothing personal in the repository
 

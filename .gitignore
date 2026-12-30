@@ -10,6 +10,9 @@ test/fixtures/private/
 _archive/
 _samples/
 
+# Working notes between the owner and their agents
+docs/plans/
+
 # Generated
 node_modules/
 dist/
