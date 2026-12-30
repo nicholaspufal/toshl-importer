@@ -48,8 +48,9 @@ The first tag of a rule is its vendor tag. Entries without tags are compared by 
 - Functions are stopped after 150 seconds, so a pass ends itself after 90 and the browser starts the next one.
 - The preview carries a fingerprint of the cut date, mappings and settings. An import with another fingerprint is refused.
 - A running pass holds a lease and renews it before each group of writes. A pass that lost its lease stops.
-- Before each group is sent, the session records its rows and the rows Toshl already had. That is how a retry tells an
-  entry it saved itself from an identical one that was there before.
+- Every pass first compares all rows with Toshl, and records which ones Toshl already had. Before each group is sent, the
+  session also records its rows and their tags. That is how a retry tells an entry it saved itself from an identical one
+  that was there before, even if the mapping has changed since.
 - The session records each saved row. A retry skips those rows and also checks Toshl again.
 - A failed write is not repeated within a pass, because it may have reached Toshl. The next pass finds out.
 - Four entries are sent at a time. If Toshl answers "too many requests", that drops to one, with pauses. Creating tags

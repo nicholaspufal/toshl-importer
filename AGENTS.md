@@ -81,6 +81,8 @@ Paths below are relative to `supabase/functions/_shared/`. See `docs/architectur
   fails, answers late, or runs twice. Add tests for the gaps you find.
 - A bug that affects what is written to Toshl also needs a test that counts the entries afterwards. If it came from a
   combination of events, make sure `test/web/import_failures.test.ts` can produce that combination.
+- After changing the importer or the import session, run that test with other seeds and more runs than usual. The top of
+  the file shows how. Rare combinations have only shown up after thousands of runs.
 - In the summary or pull request, name the test that covers each fix. Say so plainly if something could not be tested.
 
 ## Tests
