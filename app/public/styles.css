@@ -70,6 +70,7 @@ body {
   font-family: var(--font);
   font-size: 15px;
   line-height: 1.55;
+  overflow-wrap: anywhere;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -95,6 +96,10 @@ button,
 input {
   font: inherit;
   color: inherit;
+}
+
+button {
+  overflow-wrap: normal;
 }
 
 a {
@@ -125,7 +130,8 @@ a {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
 }
 
 .brand {
@@ -153,6 +159,10 @@ a {
   }
 }
 
+.topbar-actions .ghost {
+  white-space: nowrap;
+}
+
 .env-pill {
   font-size: 0.72rem;
   font-weight: 600;
@@ -163,7 +173,6 @@ a {
   background: var(--surface);
   border-radius: 999px;
   padding: 5px 11px;
-  white-space: nowrap;
 }
 
 .shell {
@@ -379,10 +388,6 @@ body:has(#view-preview.is-active) :is(.topbar, .shell) {
 }
 
 .file-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-weight: 600;
   font-size: 0.92rem;
 }
@@ -685,7 +690,6 @@ body:has(#view-preview.is-active) :is(.topbar, .shell) {
 
 table {
   width: 100%;
-  overflow-wrap: anywhere;
   table-layout: fixed;
   border-collapse: collapse;
   font-size: 0.88rem;
@@ -948,10 +952,6 @@ tbody tr:hover {
 @media (max-width: 720px) {
   .shell {
     padding-top: 30px;
-  }
-
-  .stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .file-item {
@@ -1467,6 +1467,10 @@ body.modal-open {
 }
 
 @media (max-width: 860px) {
+  .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .form-grid {
     grid-template-columns: 1fr;
   }
@@ -1604,6 +1608,30 @@ body.modal-open {
     align-self: center;
     text-align: left;
   }
+
+  .skipped-toggle {
+    grid-column: 2;
+    justify-self: start;
+    margin-left: -10px;
+  }
+
+  .skipped-list {
+    padding-left: 0;
+  }
+}
+
+@media (max-width: 400px) {
+  .stat {
+    padding: 14px 10px;
+  }
+
+  .stat-label {
+    letter-spacing: 0.02em;
+  }
+
+  .stat-value {
+    font-size: clamp(0.9rem, 4.6vw, 1.32rem);
+  }
 }
 
 @media (max-width: 1100px), (pointer: coarse) {
@@ -1616,10 +1644,11 @@ body.modal-open {
 
 #missing-categories {
   align-items: center;
+  flex-wrap: wrap;
 }
 
 #missing-categories > div {
-  flex: 1;
+  flex: 1 1 220px;
 }
 
 #missing-categories .missing-list {
