@@ -1,6 +1,7 @@
 import {
   entryCurrency,
   Importer,
+  type ImportHistory,
   type ImportResult,
   type IncompleteMapping,
   IncompleteMappingsError,
@@ -165,8 +166,6 @@ export class ImportWorkflow {
 
     this.#step("Validating transactions");
     const session = await this.#stores.sessions.claim(id, excluded);
-    let uncertain = false;
-
     try {
       const [{ settings, client }, rules] = await Promise.all([
         this.#connect(),
@@ -174,11 +173,7 @@ export class ImportWorkflow {
       ]);
 
       if (fingerprint !== await fingerprintOf(session, settings, rules)) {
-        throw new AppError(
-          "preview_changed",
-          "Something changed since this preview was made, so nothing was imported. Review it again.",
-          409,
-        );
+        throw previewChanged(session, fingerprint);
       }
 
       const indexed = applyCutDate(session);
@@ -195,7 +190,9 @@ export class ImportWorkflow {
       const transactions = indexed.map(([, transaction]) => transaction);
       const positionsWhere = (test: (row: IndexedTransaction) => boolean) =>
         new Set(indexed.flatMap((row, position) => (test(row) ? [position] : [])));
+      const rowsAt = (positions: number[]) => positions.map((position) => indexed[position][0]);
       const createdRows = new Set(session.created_rows);
+      const unconfirmed = new Set(session.unconfirmed_rows);
       const before = createdRows.size;
       const mapper = new VendorMapper(rules);
 
@@ -213,29 +210,38 @@ export class ImportWorkflow {
       try {
         result = await importer.import({
           transactions,
-          alreadyCreated: positionsWhere(([rowIndex]) => createdRows.has(rowIndex)),
+          history: historyOf(session, indexed),
           excluded: positionsWhere(isExcluded),
-          beforeWrite: () => this.#stores.sessions.renew(id, session.lease_id),
-          onCreated: async (positions) => {
-            const rows = positions.map((position) => indexed[position][0]);
-            rows.forEach((row) => createdRows.add(row));
-            await this.#stores.sessions.recordCreated(id, rows);
+          beforeWrite: async (sending, matched) => {
+            await this.#stores.sessions.beginWrites(id, session.lease_id, rowsAt(sending), rowsAt(matched));
+            rowsAt(sending).forEach((row) => unconfirmed.add(row));
+          },
+          onAnswered: async ({ created, refused }) => {
+            const answer = { created: rowsAt(created), refused: rowsAt(refused) };
+            await this.#stores.sessions.recordAnswers(id, answer);
+            answer.created.forEach((row) => createdRows.add(row));
+            [...answer.created, ...answer.refused].forEach((row) => unconfirmed.delete(row));
           },
           onProgress: ({ created, total }) =>
             this.#emit({ type: "import", created: before + created, total: before + total }),
           shouldStop: () => this.#now() - startedAt > this.#passBudgetMs,
         });
       } catch (error) {
-        uncertain = isUnanswered(error);
-        throw importFailure(error, createdRows.size);
+        throw importFailure(error, createdRows.size, unconfirmed.size > 0);
       }
+
+      // Rows from an earlier pass that Toshl turned out to have.
+      const confirmed = rowsAt(result.confirmed);
+      await this.#stores.sessions.recordAnswers(id, { created: confirmed, refused: [] });
+      confirmed.forEach((row) => createdRows.add(row));
 
       const summary = {
         done: result.done,
         created: createdRows.size,
-        // Rows written by earlier passes come back as duplicates.
-        skipped: result.skipped.length -
-          indexed.filter((row) => session.created_rows.includes(row[0]) && !isExcluded(row)).length,
+        // Rows this import created in earlier passes come back as duplicates.
+        skipped: indexed.filter((row, position) =>
+          result.outcomes[position] === "skip" && !createdRows.has(row[0]) && !isExcluded(row)
+        ).length,
         ignored: result.ignored.length,
         excluded: excludedCount,
       };
@@ -244,7 +250,7 @@ export class ImportWorkflow {
       return summary;
     } finally {
       // Does nothing when the import finished or another pass took over.
-      await this.#stores.sessions.release(id, session.lease_id, { uncertain });
+      await this.#stores.sessions.release(id, session.lease_id);
     }
   }
 
@@ -284,7 +290,6 @@ export class ImportWorkflow {
 
     if (unmapped.length === 0 && transactions.length > 0) {
       const toshl = snapshotClient(snapshot);
-      const createdRows = new Set(session.created_rows);
 
       try {
         result = await new Importer({
@@ -295,9 +300,7 @@ export class ImportWorkflow {
         }).import({
           transactions,
           dryRun: true,
-          alreadyCreated: new Set(
-            indexed.flatMap(([rowIndex], position) => (createdRows.has(rowIndex) ? [position] : [])),
-          ),
+          history: historyOf(session, indexed),
         });
       } catch (error) {
         if (error instanceof MissingCategoriesError) missingCategories = error.categories;
@@ -374,12 +377,36 @@ async function fingerprintOf(session: ImportSession, settings: Settings, rules: 
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-// Without a clear refusal from Toshl, a write may have been saved anyway.
-function isUnanswered(error: unknown): boolean {
-  return error instanceof ToshlApiError && (error.status === 0 || error.status >= 500);
+function historyOf(session: ImportSession, indexed: IndexedTransaction[]): ImportHistory {
+  const positions = (rows: number[]) =>
+    new Set(indexed.flatMap(([rowIndex], position) => (rows.includes(rowIndex) ? [position] : [])));
+
+  return {
+    created: positions(session.created_rows),
+    matched: positions(session.matched_rows),
+    unconfirmed: positions(session.unconfirmed_rows),
+  };
 }
 
-function importFailure(error: unknown, created: number): unknown {
+function previewChanged(session: ImportSession, fingerprint: unknown): AppError {
+  const saved = describeSaved(session.created_rows.length, session.unconfirmed_rows.length > 0);
+  const message = typeof fingerprint !== "string" || !fingerprint
+    ? "This page is out of date. Reload it and review the statement again."
+    : "Something changed since this preview was made, so the import was stopped. Review it again.";
+  return new AppError("preview_changed", `${message} ${saved}`, 409);
+}
+
+function describeSaved(created: number, unconfirmed: boolean): string {
+  const known = created === 0
+    ? ""
+    : `${created} ${created === 1 ? "entry is" : "entries are"} already saved and will not be repeated.`;
+  if (!unconfirmed) return known || "Nothing was saved.";
+
+  return `${known} Toshl may have saved ${created === 0 ? "some entries" : "a few more"} without confirming it. ` +
+    "Retry checks before creating anything.";
+}
+
+function importFailure(error: unknown, created: number, unconfirmed: boolean): unknown {
   if (error instanceof MissingCategoriesError) {
     return new AppError("missing_categories", error.message, 422, error.categories);
   }
@@ -391,14 +418,9 @@ function importFailure(error: unknown, created: number): unknown {
   }
   if (!(error instanceof ToshlApiError)) return error;
 
-  const known = created === 0
-    ? "Nothing was saved."
-    : `${created} ${created === 1 ? "entry is" : "entries are"} already saved and will not be repeated.`;
-  const saved = isUnanswered(error)
-    ? `${created === 0 ? "" : `${known} `}Toshl may have saved ${created === 0 ? "some entries" : "a few more"} ` +
-      "without confirming it. Retry checks before creating anything."
-    : known;
-  return new AppError("toshl_error", `${error.message.replace(/\.$/, "")}. ${saved}`, 502, { created });
+  return new AppError("toshl_error", `${error.message.replace(/\.$/, "")}. ${describeSaved(created, unconfirmed).trim()}`, 502, {
+    created,
+  });
 }
 
 function normalizeExcludedRows(value: unknown, size: number): number[] {

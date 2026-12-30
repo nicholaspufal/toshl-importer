@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { FakeToshlClient } from "../../supabase/functions/_shared/dev/fake_toshl_client.ts";
-import { MissingCategoriesError, UnmappedVendorsError } from "../../supabase/functions/_shared/toshl_importer/importer.ts";
+import { type ImportHistory, MissingCategoriesError, UnmappedVendorsError } from "../../supabase/functions/_shared/toshl_importer/importer.ts";
 import type { EntryType, ToshlEntry, Transaction } from "../../supabase/functions/_shared/toshl_importer/models.ts";
 import { ToshlApiError } from "../../supabase/functions/_shared/toshl_importer/toshl_client.ts";
 import { buildImporter, categories, readJson, SETTINGS } from "../support/helpers.ts";
@@ -19,6 +19,13 @@ const entry = (overrides: Partial<ToshlEntry>): ToshlEntry => ({
 });
 const clientWith = (entries: ToshlEntry[], tags: string[] = []) =>
   new FakeToshlClient({ categories: categories(), entries, tags: tags.map((name) => tag(name)) });
+
+const history = (known: Partial<ImportHistory>): ImportHistory => ({
+  created: new Set(),
+  matched: new Set(),
+  unconfirmed: new Set(),
+  ...known,
+});
 
 test("matches the output of the original implementation", async () => {
   const { created, skipped, ignored } = await buildImporter().run({ transactions: INPUT });
@@ -136,23 +143,23 @@ test("ignored rows need no mapping and are not written", async () => {
 test("a stopped pass resumes without repeating or losing rows", async () => {
   const { client, run } = buildImporter();
   const created = new Set<number>();
-  const onCreated = (positions: number[]) => {
-    positions.forEach((position) => created.add(position));
+  const onAnswered = (answer: { created: number[] }) => {
+    answer.created.forEach((position) => created.add(position));
     return Promise.resolve();
   };
 
-  const first = await run({ transactions: INPUT, onCreated, shouldStop: () => created.size > 0 });
+  const first = await run({ transactions: INPUT, onAnswered, shouldStop: () => created.size > 0 });
   assert.equal(first.done, false);
   assert.equal(client.created.length, 4);
 
-  const second = await buildImporter(client).run({ transactions: INPUT, alreadyCreated: created, onCreated });
+  const second = await buildImporter(client).run({ transactions: INPUT, history: history({ created }), onAnswered });
   assert.equal(second.done, true);
   assert.equal(client.created.length, 9);
 });
 
 test("rows created earlier are not repeated even if Toshl does not list them yet", async () => {
   const { client, run } = buildImporter();
-  const result = await run({ transactions: DUPLICATES, alreadyCreated: new Set([0]) });
+  const result = await run({ transactions: DUPLICATES, history: history({ created: new Set([0]) }) });
 
   assert.deepEqual(result.outcomes, ["skip", "create"]);
   assert.equal(client.created.length, 1);
@@ -160,7 +167,7 @@ test("rows created earlier are not repeated even if Toshl does not list them yet
 
 test("a created row claims its own entry, so an identical row is still written", async () => {
   const client = clientWith([entry({ amount: -39.55, date: "2026-10-29", tags: ["Phone Co"] })], ["Phone Co", "mobile"]);
-  const result = await buildImporter(client).run({ transactions: DUPLICATES, alreadyCreated: new Set([1]) });
+  const result = await buildImporter(client).run({ transactions: DUPLICATES, history: history({ created: new Set([1]) }) });
 
   assert.deepEqual(result.outcomes, ["create", "skip"]);
 });
@@ -181,7 +188,7 @@ test("a failed write reports what was saved and is not repeated", async () => {
   const saved: number[] = [];
 
   await assert.rejects(
-    run({ transactions: INPUT, onCreated: (positions) => Promise.resolve(void saved.push(...positions)) }),
+    run({ transactions: INPUT, onAnswered: ({ created }) => Promise.resolve(void saved.push(...created)) }),
     ToshlApiError,
   );
   assert.equal(saved.length, client.created.length);
@@ -214,6 +221,17 @@ test("creating tags respects the time budget and rate limits", async () => {
   assert.deepEqual([stopped.done, client.created.length, sleeps], [false, 0, [3000]]);
   assert.ok(client.createdTags.length < 5);
   assert.equal((await buildImporter(client).run({ transactions: INPUT })).created.length, 9);
+});
+
+test("a long pause for rate limits ends the pass in time", async () => {
+  class LimitedClient extends FakeToshlClient {
+    override createTag(): never {
+      throw new ToshlApiError("slow down", 429, 20);
+    }
+  }
+  const { run, sleeps } = buildImporter(new LimitedClient({ categories: categories() }));
+  const result = await run({ transactions: INPUT, shouldStop: () => sleeps.length >= 2 });
+  assert.deepEqual([result.done, sleeps.length], [false, 2]);
 });
 
 test("losing the import slot stops the writes", async () => {

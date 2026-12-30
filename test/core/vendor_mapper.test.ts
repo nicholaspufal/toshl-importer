@@ -16,6 +16,9 @@ test("normalizes vendor strings", () => {
     "Interac e-Transfer® Received": "INTERAC E TRANSFER RECEIVED",
     " 山田太郎 ": "山田太郎",
     "12345678": "12345678",
+    "山田 A": "山田 A",
+    "CAFÉ 山田": "CAF 山田",
+    "CAFÉ": "CAF",
   };
 
   for (const [raw, expected] of Object.entries(cases)) assert.equal(normalizeVendor(raw), expected);

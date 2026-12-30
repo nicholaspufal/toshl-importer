@@ -6,10 +6,15 @@ export function normalizeVendor(value: unknown): string {
     upper
       .replace(/[*#]/g, " ")
       .replace(/\d{4,}/g, " ")
-      .replace(/[^A-Z0-9\t\n\v\f\r ]/g, " "),
+      // Letters of other alphabets stay, or their names would lose all meaning.
+      .replace(/[^A-Z0-9\t\n\v\f\r ]/gu, (char) => (isOtherAlphabet(char) ? char : " ")),
   );
 
-  // Names in other alphabets, or only long numbers, would all become the same
-  // empty vendor.
+  // Names made only of long numbers or symbols would all become the same empty
+  // vendor.
   return normalized || collapseWhitespace(upper);
+}
+
+function isOtherAlphabet(char: string): boolean {
+  return /[\p{L}\p{M}]/u.test(char) && !/[\p{Script=Latin}\p{Script=Inherited}]/u.test(char);
 }

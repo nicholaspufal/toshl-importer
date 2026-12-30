@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { beforeEach, describe, test } from "node:test";
+import { beforeEach, describe, test, type TestContext } from "node:test";
 import { AppError } from "../../supabase/functions/_shared/services/errors.ts";
 import type { Preview } from "../../supabase/functions/_shared/services/import_workflow.ts";
 import { FakeToshlClient } from "../../supabase/functions/_shared/dev/fake_toshl_client.ts";
@@ -244,7 +244,7 @@ describe("mappings", () => {
 describe("vendors without Latin letters", () => {
   test("are kept apart, and can be mapped and imported", async () => {
     withCategories("Purchases");
-    const vendors = ["山田太郎", "鈴木花子", "12345678"];
+    const vendors = ["山田太郎", "鈴木花子", "山田 A", "鈴木 A", "12345678"];
     const { body: preview } = await app.upload({
       name: "names.json",
       text: JSON.stringify(vendors.map((vendor) => ({ vendor, amount: 10, date: "2026-10-01" }))),
@@ -255,7 +255,7 @@ describe("vendors without Latin letters", () => {
     await app.post("/api/mappings/bulk", { session_id: preview.session_id, rules });
     const ready = (await refresh(preview)).body;
     assert.deepEqual(ready.transactions.map((row: { vendor: string }) => row.vendor).sort(), [...vendors].sort());
-    assert.equal((await approve(ready)).body.created, 3);
+    assert.equal((await approve(ready)).body.created, vendors.length);
   });
 });
 
@@ -536,7 +536,105 @@ describe("resuming", () => {
   });
 });
 
+// Every way a write can end, combined with identical rows. Whatever happens, a
+// retry must leave exactly the entries the user asked for.
+describe("retrying with identical rows", () => {
+  const PURCHASE = { vendor: "PET SHOP", amount: 5, date: "2026-10-01" };
+  const upload = async () =>
+    (await app.upload({ name: "same.json", text: JSON.stringify([PURCHASE, PURCHASE]) })).body as Preview;
+
+  type Ending = "saved without an answer" | "lost before Toshl" | "refused" | "saved but not recorded";
+  const endings: Ending[] = ["saved without an answer", "lost before Toshl", "refused", "saved but not recorded"];
+
+  const failOnce = async (t: TestContext, ending: Ending, attempt: () => Promise<unknown>) => {
+    const { toshl } = app.state;
+    const createEntry = toshl.createEntry.bind(toshl);
+    t.mock.method(console, "error", () => {});
+    t.mock.method(toshl, "createEntry", async (entry: EntryPayload) => {
+      if (ending === "refused") throw new ToshlApiError("refused", 400);
+      if (ending === "lost before Toshl") throw new ToshlApiError("Could not reach Toshl", 0);
+      await createEntry(entry);
+      if (ending === "saved without an answer") throw new ToshlApiError("Toshl took too long to answer", 0);
+      await app.db.asAdmin((query) => query("alter table import_sessions add constraint broken check (created_rows = '{}') not valid"));
+    });
+    await attempt();
+    t.mock.restoreAll();
+    await app.db.asAdmin((query) => query("alter table import_sessions drop constraint if exists broken"));
+  };
+
+  for (const ending of endings) {
+    for (const alreadyInToshl of [0, 1]) {
+      test(`${ending}, with ${alreadyInToshl} already in Toshl and the first row excluded`, async (t) => {
+        if (alreadyInToshl === 1) {
+          const { body } = await app.upload({ name: "one.json", text: JSON.stringify([PURCHASE]) });
+          await approve(body);
+        }
+        const { toshl } = app.state;
+        const preview = await upload();
+        const wanted = toshl.created.length + (preview.transactions[1].status === "create" ? 1 : 0);
+
+        await failOnce(t, ending, async () => assert.notEqual((await approve(preview, [0])).status, 200));
+        const saved = toshl.created.length > alreadyInToshl;
+        const interrupted = (await app.json("GET", "/api/config")).body.interrupted;
+        assert.equal(interrupted !== null, ending !== "refused", "the resume banner");
+
+        const { status, body } = await approve(preview, [0]);
+        assert.equal(status, 200);
+        assert.equal(toshl.created.length, wanted, saved ? "nothing is repeated" : "nothing is lost");
+        assert.deepEqual([body.created, body.excluded], [1, 1]);
+      });
+    }
+  }
+
+  test("a mixed group reports the write without an answer", async (t) => {
+    const preview = await upload();
+    const { toshl } = app.state;
+    const createEntry = toshl.createEntry.bind(toshl);
+    let calls = 0;
+    t.mock.method(toshl, "createEntry", async (entry: EntryPayload) => {
+      if (++calls === 1) throw new ToshlApiError("refused", 400);
+      await createEntry(entry);
+      throw new ToshlApiError("Toshl took too long to answer", 0);
+    });
+
+    assert.match((await approve(preview)).body.message, /may have saved/);
+    t.mock.restoreAll();
+    assert.equal((await approve(preview)).body.created, 2);
+    assert.equal(toshl.created.length, 2);
+  });
+});
+
+describe("a finished or changed import", () => {
+  test("opening a finished import returns its result", async () => {
+    const preview = await app.preview("mapped-only.json");
+    const { body: summary } = await approve(preview);
+    const { status, body } = await refresh(preview, { reload: true });
+
+    assert.deepEqual([status, body.error, body.details], [409, "import_finished", summary]);
+  });
+
+  test("a change after a partial import does not claim that nothing was imported", async () => {
+    const preview = await app.preview("amex.csv");
+    Object.assign(app.state.toshl.behaviour, { failAfter: 4, failWrites: 1, failStatus: 400 });
+    await approve(preview);
+    await app.settings.save({ ...SETTINGS, refund_category: "Other" });
+
+    const { body } = await approve(preview);
+    assert.equal(body.error, "preview_changed");
+    assert.match(body.message, /\d entries are already saved/);
+    assert.doesNotMatch(body.message, /nothing was imported/);
+  });
+});
+
 describe("uncertain results", () => {
+  test("a timeout while reading does not suggest that something was saved", async (t) => {
+    const preview = await app.preview("mapped-only.json");
+    t.mock.method(app.state.toshl, "entries", () => Promise.reject(new ToshlApiError("Toshl took too long to answer", 0)));
+
+    assert.match((await approve(preview)).body.message, /Nothing was saved/);
+    assert.equal((await app.json("GET", "/api/config")).body.interrupted, null);
+  });
+
   test("a write without an answer is reported as possibly saved, and not repeated", async (t) => {
     const preview = await app.preview("mapped-only.json");
     const { toshl } = app.state;
@@ -552,7 +650,7 @@ describe("uncertain results", () => {
     assert.equal((await app.json("GET", "/api/config")).body.interrupted.session_id, preview.session_id);
 
     t.mock.restoreAll();
-    assert.equal((await approve(preview)).body.skipped, 1);
+    assert.equal((await approve(preview)).body.created, 1);
     assert.equal(toshl.created.length, 1);
   });
 

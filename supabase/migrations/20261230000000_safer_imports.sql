@@ -9,7 +9,10 @@ alter table public.vendor_rules add constraint complete_unless_ignored check (
 alter table public.import_sessions
   -- Which pass holds the import slot, so an old pass cannot act for a newer one.
   add column lease_id uuid,
-  -- A write failed without an answer, so Toshl may have saved it anyway.
-  add column uncertain boolean not null default false,
+  -- Positions in canonical, like created_rows. Rows that Toshl already had when
+  -- the import started writing:
+  add column matched_rows integer[] not null default '{}',
+  -- and rows that were sent without a clear answer, so Toshl may have them:
+  add column unconfirmed_rows integer[] not null default '{}',
   -- What a finished import did, for a browser that missed the answer.
   add column summary jsonb;

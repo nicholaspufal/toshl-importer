@@ -67,19 +67,30 @@ export interface ImportProgress {
   total: number;
 }
 
+export interface ImportHistory {
+  created: ReadonlySet<number>;
+  // Already in Toshl before this import wrote anything.
+  matched: ReadonlySet<number>;
+  // Sent without a clear answer.
+  unconfirmed: ReadonlySet<number>;
+}
+
+const NO_HISTORY: ImportHistory = { created: new Set(), matched: new Set(), unconfirmed: new Set() };
+
 export interface ImportOptions {
   transactions: Transaction[];
   dryRun?: boolean;
-  // Positions already written by an earlier pass of the same import.
-  alreadyCreated?: ReadonlySet<number>;
+  // What earlier passes of the same import know, as positions.
+  history?: ImportHistory;
   // Positions the user left out. They still take part in duplicate matching, so
   // leaving out one of two identical rows does not change what happens to the
   // other.
   excluded?: ReadonlySet<number>;
-  // Awaited before each group of writes. Throwing stops the import.
-  beforeWrite?: () => Promise<void>;
-  // Awaited after each group of writes, before the next group starts.
-  onCreated?: (positions: number[]) => Promise<void>;
+  // Awaited before each group of writes with the rows about to be sent, and the
+  // rows Toshl already has. Throwing stops the import.
+  beforeWrite?: (sending: number[], matched: number[]) => Promise<void>;
+  // Awaited after each group with the rows that now have a clear answer.
+  onAnswered?: (answer: { created: number[]; refused: number[] }) => Promise<void>;
   onProgress?: (progress: ImportProgress) => void;
   // When this returns true the pass stops cleanly between groups of writes.
   shouldStop?: () => boolean;
@@ -91,6 +102,8 @@ export interface ImportResult {
   ignored: Transaction[];
   // One entry per input transaction.
   outcomes: Outcome[];
+  // Unconfirmed positions that turned out to be saved.
+  confirmed: number[];
   // False when `shouldStop` ended the pass before every entry was written.
   done: boolean;
 }
@@ -131,7 +144,7 @@ export class Importer {
     const {
       transactions,
       dryRun = false,
-      alreadyCreated = new Set<number>(),
+      history = NO_HISTORY,
       excluded = new Set<number>(),
     } = options;
     if (transactions.length === 0) throw new Error("No transactions to import");
@@ -145,16 +158,18 @@ export class Importer {
       skipped: [],
       ignored: [],
       outcomes: transactions.map(() => "create"),
+      confirmed: [],
       done: true,
     };
     const pending: { entry: Entry; probe: EntryPayload }[] = [];
 
-    // Rows written by an earlier pass claim their Toshl entries first, so an
-    // identical row that is still waiting is not mistaken for a duplicate.
-    const ordered = [
-      ...entries.filter((entry) => alreadyCreated.has(entry.position)),
-      ...entries.filter((entry) => !alreadyCreated.has(entry.position)),
-    ];
+    // Identical rows compete for the same Toshl entries, so those with a known
+    // history go first. Otherwise a row that was just saved could lose its entry
+    // to an identical one, and be saved again.
+    const rank = ({ position }: Entry) =>
+      history.created.has(position) ? 0 : history.matched.has(position) ? 1 : history.unconfirmed.has(position) ? 2 : 3;
+    const ordered = [...entries].sort((left, right) => rank(left) - rank(right));
+    const matched: number[] = [];
 
     for (const entry of ordered) {
       if (entry.mapping.ignore) {
@@ -167,8 +182,10 @@ export class Importer {
 
       if (duplicate) counts.set(duplicate, counts.get(duplicate)! - 1);
 
-      if (duplicate || alreadyCreated.has(entry.position)) {
+      if (duplicate || rank(entry) < 2) {
         result.outcomes[entry.position] = "skip";
+        if (rank(entry) === 2) result.confirmed.push(entry.position);
+        else if (rank(entry) > 0) matched.push(entry.position);
       } else if (!excluded.has(entry.position)) {
         pending.push({ entry, probe });
       }
@@ -189,29 +206,29 @@ export class Importer {
     // same tag.
     const writes: { position: number; payload: EntryPayload }[] = [];
     for (const { entry } of pending) {
-      if (options.shouldStop?.()) {
+      const payload = await this.#payloadInTime(entry, options);
+      if (!payload) {
         result.done = false;
         return result;
       }
-      writes.push({
-        position: entry.position,
-        payload: await this.#withBackoff(() => this.#payload(entry, true)),
-      });
+      writes.push({ position: entry.position, payload });
     }
 
-    await this.#write(writes, result, options);
+    await this.#write(writes, matched, result, options);
     return result;
   }
 
-  async #withBackoff<T>(work: () => Promise<T>): Promise<T> {
-    for (let attempt = 1; ; attempt += 1) {
+  // Null when the time is up, also while waiting for a rate limit to pass.
+  async #payloadInTime(entry: Entry, { shouldStop = () => false }: ImportOptions): Promise<EntryPayload | null> {
+    for (let attempt = 1; !shouldStop(); attempt += 1) {
       try {
-        return await work();
+        return await this.#payload(entry, true);
       } catch (error) {
         if (!isRateLimit(error) || attempt > MAX_RATE_LIMIT_RETRIES) throw error;
         await this.#pause(error, attempt);
       }
     }
+    return null;
   }
 
   #pause(error: ToshlApiError, attempt: number): Promise<void> {
@@ -220,8 +237,9 @@ export class Importer {
 
   async #write(
     writes: { position: number; payload: EntryPayload }[],
+    matched: number[],
     result: ImportResult,
-    { beforeWrite, onCreated, onProgress, shouldStop = () => false }: ImportOptions,
+    { beforeWrite, onAnswered, onProgress, shouldStop = () => false }: ImportOptions,
   ): Promise<void> {
     let concurrency = CONCURRENCY;
     let rateLimited = 0;
@@ -235,8 +253,8 @@ export class Importer {
         return;
       }
 
-      await beforeWrite?.();
       const group = queue.slice(0, concurrency);
+      await beforeWrite?.(group.map(({ position }) => position), matched);
       const settled = await Promise.allSettled(
         group.map(({ payload }) => this.#client.createEntry({ ...payload, desc: "" })),
       );
@@ -244,8 +262,14 @@ export class Importer {
       const errors = settled.flatMap((item) => (item.status === "rejected" ? [item.reason] : []));
 
       result.created.push(...written.map(({ payload }) => payload));
-      // Record what was written before reporting any failure.
-      if (written.length > 0) await onCreated?.(written.map(({ position }) => position));
+      // Record the answers before reporting any failure.
+      await onAnswered?.({
+        created: written.map(({ position }) => position),
+        refused: group.flatMap(({ position }, index) => {
+          const answer = settled[index];
+          return answer.status === "rejected" && isRefusal(answer.reason) ? [position] : [];
+        }),
+      });
       onProgress?.({ created: result.created.length, total: writes.length });
 
       const failure = errors.find((error) => !isRateLimit(error));
@@ -427,6 +451,12 @@ function tagKey(tag: string, amount: number, date: string, currency: string): st
 
 function vendorKey(vendor: string, amount: number, date: string, currency: string): string {
   return ["vendor", strip(vendor.toLowerCase()), amountKey(amount), currency, date].join("|");
+}
+
+// Toshl answered and did not save the entry. Anything else is unknown: the entry
+// may have been saved before the answer was lost.
+function isRefusal(error: unknown): boolean {
+  return error instanceof ToshlApiError && error.status >= 400 && error.status < 500;
 }
 
 function isRateLimit(error: unknown): error is ToshlApiError {

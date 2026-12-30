@@ -24,6 +24,8 @@ export interface ImportSession {
   cut_date: string | null;
   excluded_rows: number[];
   created_rows: number[];
+  matched_rows: number[];
+  unconfirmed_rows: number[];
   toshl_snapshot: ToshlSnapshot | null;
 }
 
@@ -35,7 +37,10 @@ export interface ImportSummary {
   excluded: number;
 }
 
-const COLUMNS = `id, canonical, files, cut_date::text as cut_date, excluded_rows, created_rows, toshl_snapshot`;
+const COLUMNS = `id, canonical, files, cut_date::text as cut_date, excluded_rows, created_rows, matched_rows,
+  unconfirmed_rows, toshl_snapshot`;
+const UNION = (left: string, right: string) =>
+  `array(select unnest(${left}) union select unnest(${right}) order by 1)`;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export class SessionStore {
@@ -66,7 +71,12 @@ export class SessionStore {
          and created_at > now() - make_interval(hours => ${TTL_HOURS})`,
       id,
     );
-    return row ?? notFound();
+    if (row) return row;
+
+    // The browser may have missed the answer of an import that finished.
+    const summary = await this.summary(id);
+    if (summary) throw new AppError("import_finished", "This import has already finished.", 409, summary);
+    return notFound();
   }
 
   async setCutDate(id: string, cutDate: string | null): Promise<void> {
@@ -118,36 +128,48 @@ export class SessionStore {
     }
   }
 
-  // Extends the lease, or fails when another pass has taken over.
-  async renew(id: string, leaseId: string): Promise<void> {
+  // Notes which rows are about to be sent and extends the lease. Fails when
+  // another pass has taken over.
+  async beginWrites(id: string, leaseId: string, sending: number[], matched: number[]): Promise<void> {
     const rows = await this.#query(
-      `update public.import_sessions set lease_until = now() + make_interval(secs => ${LEASE_SECONDS})
+      `update public.import_sessions
+       set lease_until = now() + make_interval(secs => ${LEASE_SECONDS}),
+         unconfirmed_rows = ${UNION("unconfirmed_rows", INT_ARRAY("$3"))},
+         matched_rows = ${INT_ARRAY("$4")}
        where id = $1::text::uuid and lease_id = $2::text::uuid and status = 'importing' returning id`,
       id,
       leaseId,
+      JSON.stringify(sending),
+      JSON.stringify(matched),
     );
     if (rows.length === 0) inProgress();
   }
 
   // Not tied to the lease: a saved entry is a fact, whoever saved it.
-  async recordCreated(id: string, rows: number[]): Promise<void> {
+  async recordAnswers(id: string, { created, refused }: { created: number[]; refused: number[] }): Promise<void> {
+    if (created.length + refused.length === 0) return;
+
     await this.#query(
-      `update public.import_sessions set created_rows = created_rows || ${INT_ARRAY("$2")}
+      `update public.import_sessions
+       set created_rows = ${UNION("created_rows", INT_ARRAY("$2"))},
+         unconfirmed_rows = array(
+           select unnest(unconfirmed_rows) except select unnest(${INT_ARRAY("$3")}) order by 1
+         )
        where id = $1::text::uuid`,
       id,
-      JSON.stringify(rows),
+      JSON.stringify(created),
+      JSON.stringify([...created, ...refused]),
     );
   }
 
   // The preview must be read again after a pass, because Toshl has changed.
-  async release(id: string, leaseId: string, { uncertain }: { uncertain: boolean }): Promise<void> {
+  async release(id: string, leaseId: string): Promise<void> {
     await this.#query(
       `update public.import_sessions
-       set status = 'open', lease_until = null, toshl_snapshot = null, uncertain = uncertain or $3::text::boolean
+       set status = 'open', lease_until = null, toshl_snapshot = null
        where id = $1::text::uuid and lease_id = $2::text::uuid and status = 'importing'`,
       id,
       leaseId,
-      String(uncertain),
     );
   }
 
@@ -177,7 +199,7 @@ export class SessionStore {
     const [row] = await this.#db.asUser(this.#userId, (query) =>
       query<{ session_id: string; created: number }>(
         `select id as session_id, cardinality(created_rows) as created from public.import_sessions
-         where status <> 'done' and (cardinality(created_rows) > 0 or uncertain or status = 'importing')
+         where status <> 'done' and cardinality(created_rows || unconfirmed_rows) > 0
            and created_at > now() - make_interval(hours => ${TTL_HOURS})
          order by created_at desc limit 1`,
       ));
