@@ -241,6 +241,24 @@ describe("mappings", () => {
   });
 });
 
+describe("vendors without Latin letters", () => {
+  test("are kept apart, and can be mapped and imported", async () => {
+    withCategories("Purchases");
+    const vendors = ["山田太郎", "鈴木花子", "12345678"];
+    const { body: preview } = await app.upload({
+      name: "names.json",
+      text: JSON.stringify(vendors.map((vendor) => ({ vendor, amount: 10, date: "2026-10-01" }))),
+    });
+    assert.deepEqual(preview.unmapped.map((group: { normalized: string }) => group.normalized).sort(), [...vendors].sort());
+
+    const rules = vendors.map((vendor) => ({ match: `^${vendor}$`, vendor, category: "Purchases", tags: [vendor] }));
+    await app.post("/api/mappings/bulk", { session_id: preview.session_id, rules });
+    const ready = (await refresh(preview)).body;
+    assert.deepEqual(ready.transactions.map((row: { vendor: string }) => row.vendor).sort(), [...vendors].sort());
+    assert.equal((await approve(ready)).body.created, 3);
+  });
+});
+
 describe("cut date", () => {
   test("filters the preview and the import, and can be cleared", async () => {
     const preview = await app.preview("two-dates.json");
@@ -466,6 +484,55 @@ describe("what is approved is what is imported", () => {
     const { body } = await approve(preview, [0]);
     assert.deepEqual([body.created, body.skipped, body.excluded], [1, 0, 1]);
     assert.equal(app.state.toshl.created.length, 2);
+  });
+});
+
+describe("resuming", () => {
+  test("excluding a row that is already saved does not lose an identical one", async () => {
+    const row = { vendor: "PET SHOP", amount: 5, date: "2026-10-01" };
+    const { body: preview } = await app.upload({ name: "five.json", text: JSON.stringify(Array(5).fill(row)) });
+    Object.assign(app.state.toshl.behaviour, { failAfter: 4, failWrites: 1, failStatus: 400 });
+    assert.equal((await approve(preview)).body.details.created, 4);
+
+    const resumed = (await refresh(preview)).body;
+    assert.deepEqual(resumed.stats.to_create, 1);
+    assert.equal((await approve(resumed, [resumed.created_rows[0]])).body.done, true);
+    assert.equal(app.state.toshl.created.length, 5);
+  });
+
+  test("a failure after the last entry is saved does not create anything twice", async (t) => {
+    t.mock.method(console, "error", () => {});
+    const preview = await app.preview("mapped-only.json");
+    const alter = (change: string) =>
+      app.db.asAdmin((query) => query(`alter table public.import_sessions ${change}`));
+
+    await alter("add constraint cannot_finish check (status <> 'done')");
+    try {
+      assert.equal((await approve(preview)).status, 500);
+    } finally {
+      await alter("drop constraint cannot_finish");
+    }
+
+    assert.deepEqual((await approve(preview)).body, { done: true, created: 1, skipped: 0, ignored: 0, excluded: 0 });
+    assert.equal(app.state.toshl.created.length, 1);
+  });
+
+  test("a pass that lost its slot stops, and the next one finishes without repeats", async (t) => {
+    const preview = await app.preview("amex.csv");
+    const { toshl } = app.state;
+    const createEntry = toshl.createEntry.bind(toshl);
+    t.mock.method(toshl, "createEntry", async (entry: EntryPayload) => {
+      await app.db.asAdmin((query) =>
+        query("update import_sessions set lease_id = gen_random_uuid(), lease_until = now() - interval '1 second'"));
+      return await createEntry(entry);
+    });
+
+    assert.equal((await approve(preview)).body.error, "import_in_progress");
+    assert.equal(toshl.created.length, 4);
+
+    t.mock.restoreAll();
+    assert.equal((await approve(preview)).body.created, 6);
+    assert.equal(toshl.created.length, 6);
   });
 });
 

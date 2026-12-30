@@ -388,6 +388,57 @@ test.describe("answers that fail or arrive late", () => {
     await expect(page.locator("#mapped-summary")).toContainText("1 excluded");
   });
 
+  test("a late mapping save does not replace a newer upload", async ({ page }) => {
+    await review(page, "unmapped-progress.json");
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    await page.route(/\/api\/mappings\/bulk$/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await card(page, "SAMPLE PROGRESS CAFE").getByRole("button", { name: "Stage mapping" }).click();
+    await page.getByRole("button", { name: "Save all mappings" }).click();
+
+    await page.getByRole("button", { name: "Back to upload" }).click();
+    await page.getByRole("button", { name: "Clear", exact: true }).click();
+    await review(page, "amex.csv");
+
+    const answered = page.waitForResponse(/\/refresh$/);
+    release();
+    await (await answered).finished();
+    await page.waitForTimeout(200);
+    await expect(page.locator("#preview-files")).toContainText("amex.csv");
+    await expect(page.locator("#needs-mapping-section")).toBeHidden();
+    await expect(page.locator("#approve-btn")).toBeEnabled();
+  });
+
+  test("a mapping edit that fails halfway blocks approval until a refresh", async ({ page }) => {
+    await review(page, "amex.csv");
+    await page.route(/\/api\/mappings$/, async (route) => {
+      await route.fetch();
+      await route.fulfill({ status: 502, json: { error: "toshl_error", message: "Toshl is down" } });
+    });
+    await page.getByRole("button", { name: "Edit mapping for Test Grocer" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Canonical vendor").fill("Better Grocer");
+    await dialog.getByRole("button", { name: "Save mapping" }).click();
+    await expect(dialog.locator(".form-error")).toHaveText("Toshl is down");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+
+    await expect(page.locator("#approve-btn")).toBeDisabled();
+    await page.getByRole("button", { name: "Refresh preview" }).click();
+    await expect(page.locator("#txn-body")).toContainText("Better Grocer");
+    await expect(page.locator("#approve-btn")).toBeEnabled();
+  });
+
+  test("losing the session while saving settings asks to sign in", async ({ page }) => {
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.route(/\/api\/settings$/, (route) => route.fulfill({ status: 401, json: {} }));
+    await page.getByRole("button", { name: "Save settings" }).click();
+    await expect(page.locator("#view-login")).toBeVisible();
+    await expect(page.locator("#login-error")).toContainText("Sign in again");
+  });
+
   test("signing in again keeps staged mappings", async ({ page }) => {
     await review(page, "unmapped-progress.json");
     const cafe = card(page, "SAMPLE PROGRESS CAFE");
